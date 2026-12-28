@@ -117,7 +117,7 @@ pub fn open() -> Result<Value> {
 
 pub fn github() -> Result<Value> {
     program("SystemRoot", "explorer.exe")?
-        .arg("https://github.com/devnsanchez/ChromaApps")
+        .arg("https://github.com/devnsanchez/RustCore-Chroma")
         .spawn()?;
     Ok(json!(true))
 }

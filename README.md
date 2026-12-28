@@ -1,6 +1,6 @@
-# RustCore Chroma 0.3.11
+# RustCore Chroma 0.3.12
 
-Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/ChromaApps/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
+Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 
 ## Identifier les outils disponibles
 
@@ -62,7 +62,7 @@ Dans **Paramètres → Application**, les deux options fonctionnent indépendamm
 
 À chaque démarrage normal, y compris dans la zone de notification, Chroma demande à RustPilot de vérifier en arrière-plan les publications GitHub. Si une mise à jour est disponible, l’assistant te propose d’installer le paquet Windows déjà compilé. Le contrôle nécessite une version compatible de RustPilot. Les tests, l’assistant matériel et la CLI ne déclenchent aucune vérification.
 
-Dans **Paramètres → RustCore Chroma**, choisis **Mettre à jour**. Chroma utilise en priorité l’assistant livré avec RustApps. Une fois la mise à jour acceptée, Chroma quitte de lui-même si la scène est enregistrée et les contrôleurs libres. L’assistant le relance après vérification de l’installation. Si l’assistant attend, sauvegarde tes réglages, rends les contrôleurs et arrête les suivis actifs. Si nécessaire, sélectionne **Quitter RustCore Chroma**. Si l’assistant manque, **Voir sur GitHub** ouvre le [dépôt du projet](https://github.com/devnsanchez/ChromaApps).
+Dans **Paramètres → RustCore Chroma**, choisis **Mettre à jour**. Chroma utilise en priorité l’assistant livré avec RustApps. Une fois la mise à jour acceptée, Chroma quitte de lui-même si la scène est enregistrée et les contrôleurs libres. L’assistant le relance après vérification de l’installation. Si l’assistant attend, sauvegarde tes réglages, rends les contrôleurs et arrête les suivis actifs. Si nécessaire, sélectionne **Quitter RustCore Chroma**. Si l’assistant manque, **Voir sur GitHub** ouvre le [dépôt du projet](https://github.com/devnsanchez/RustCore-Chroma).
 
 ## Première scène
 
