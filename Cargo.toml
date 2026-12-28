@@ -1,0 +1,48 @@
+[package]
+name = "chroma"
+version = "0.3.11"
+edition = "2024"
+publish = false
+autobins = false
+default-run = "RustCoreChroma"
+
+[[bin]]
+name = "RustCoreChroma"
+path = "src/main.rs"
+
+[[bin]]
+name = "chroma-cli"
+path = "src/cli.rs"
+
+[[bin]]
+name = "ChromaAura"
+path = "src/aura_service.rs"
+
+[dependencies]
+anyhow="1"
+sha2="0.11"
+roxmltree="0.21"
+serde={version="1",features=["derive"]}
+serde_json="1"
+tao="0.38"
+wry="0.58.2"
+tray-icon="0.29"
+rfd="0.17"
+hidapi="2.6"
+winreg="0.56"
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_Media_Audio_Endpoints"] }
+sysinfo="0.37"
+libloading="0.8"
+tempfile="3"
+windows-sys={version="0.61",features=["Win32_Foundation","Win32_System_Threading","Win32_System_ApplicationInstallationAndServicing","Win32_Security_Authorization","Win32_System_LibraryLoader","Win32_System_SystemInformation","Win32_Security","Win32_System_Diagnostics_ToolHelp","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_Devices_Display","Win32_Devices_HumanInterfaceDevice","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem","Win32_System_Registry","Win32_Devices_DeviceAndDriverInstallation","Win32_System_Services","Win32_System_IO","Win32_UI_Shell","Win32_System_Com","Win32_System_Power","Win32_Media_Audio"]}
+
+[build-dependencies]
+winresource="0.1"
+
+[profile.release]
+strip = "symbols"
+opt-level = 2
+
+
+
+

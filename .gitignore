@@ -1,0 +1,16 @@
+/target/
+/update-out/
+/dist/
+/evidence/
+/PROMPT-*.md
+/docs/validation.md
+/docs/parite.md
+*.log
+*.tmp
+node_modules/
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key

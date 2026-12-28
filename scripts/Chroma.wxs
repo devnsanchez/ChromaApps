@@ -1,0 +1,56 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RustCore Chroma" Manufacturer="RustCore" Language="1036" Codepage="1252"
+           Version="$(var.Version)" UpgradeCode="4014704B-0101-4E68-A283-F7B91861CDC1"
+           Scope="perUser" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="Éclairage et refroidissement du PC" />
+    <MajorUpgrade DowngradeErrorMessage="Une version plus récente de RustCore Chroma est déjà installée."
+                  Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="ChromaIcon" SourceFile="$(var.Root)\assets\Chroma.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ChromaIcon" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="RustCore Chroma">
+          <Component Id="Desktop" Guid="57E8CD59-CC94-4022-B741-8E747D2D8939">
+            <File Id="DesktopExe" Source="$(var.Dist)\RustCoreChroma.exe" />
+            <RegistryValue Root="HKCU" Key="Software\RustCore\Chroma\Installer" Name="Version"
+                           Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            <RemoveFolder Id="RemoveAppDir" Directory="INSTALLFOLDER" On="uninstall" />
+            <RemoveFolder Id="RemoveParentIfEmpty" Directory="ProgramsDir" On="uninstall" />
+          </Component>
+          <Component Id="CommandLine" Guid="405563E5-196E-4E57-A77F-3714452C33B8">
+            <File Id="CliExe" Source="$(var.Dist)\chroma-cli.exe" />
+            <RegistryValue Root="HKCU" Key="Software\RustCore\Chroma\Installer" Name="CLI"
+                           Type="string" Value="[#CliExe]" KeyPath="yes" />
+          </Component>
+          <Component Id="Attribution" Guid="B8C8E14E-7A3B-48FB-8B99-BF41894C4587">
+            <File Id="LucideLicense" Source="$(var.Root)\docs\LICENSE-Lucide.txt" />
+            <RegistryValue Root="HKCU" Key="Software\RustCore\Chroma\Installer" Name="Lucide"
+                           Type="string" Value="[#LucideLicense]" KeyPath="yes" />
+          </Component>
+          <Component Id="DisplayControlSetup" Guid="DBDF3752-DC16-4A30-B877-D30739C0DB30">
+            <File Id="AsusDisplaySetup" Source="$(var.Root)\scripts\prepare-display-control.ps1" />
+            <RegistryValue Root="HKCU" Key="Software\RustCore\Chroma\Installer" Name="DisplaySetup"
+                           Type="string" Value="[#AsusDisplaySetup]" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="C09DE3BE-1685-4D7F-84CA-BDFE8601361E">
+        <Shortcut Id="StartApp" Name="RustCore Chroma" Description="Éclairage et refroidissement du PC"
+                  Target="[#DesktopExe]" WorkingDirectory="INSTALLFOLDER" Icon="ChromaIcon" />
+        <RegistryValue Root="HKCU" Key="Software\RustCore\Chroma\Installer" Name="StartMenu"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Chroma" Title="RustCore Chroma" Level="1">
+      <ComponentRef Id="Desktop" />
+      <ComponentRef Id="CommandLine" />
+      <ComponentRef Id="Attribution" />
+      <ComponentRef Id="DisplayControlSetup" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Package>
+</Wix>

@@ -1,0 +1,49 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Paquet personnel. MsiLockPermissionsEx exige un SID littéral et ne
+       développe pas les propriétés MSI dans le champ SDDLText. -->
+  <?define OwnerSid="$(env.CHROMA_AURA_OWNER_SID)" ?>
+  <Package Name="RustCore Chroma - Accès à l’éclairage ASUS"
+           Manufacturer="RustCore" Version="1.0.1" Language="1036" Codepage="1252"
+           UpgradeCode="B973DD4F-5BB2-4C23-B615-0B021D718F5D"
+           Scope="perMachine" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="Relais personnel pour les LED de la tour ASUS" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Une version plus récente du relais ASUS est déjà installée." />
+    <Launch Condition="Installed OR UserSID = &quot;$(var.OwnerSid)&quot;"
+            Message="Ce paquet est réservé au compte Windows pour lequel il a été créé." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="AuraRelayDirectory" Name="RustCore Chroma Aura">
+        <Component Id="AuraRelay" Guid="070C47BF-7F45-4E93-A6AC-A49738A10287" Bitness="always64">
+          <CreateFolder>
+            <PermissionEx Id="RelayDirectoryAcl"
+              Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x001200A9;;;$(var.OwnerSid))" />
+          </CreateFolder>
+          <File Id="AuraRelayExe" Name="ChromaAura.exe" Source="$(var.Dist)\ChromaAura.exe" KeyPath="yes">
+            <PermissionEx Id="RelayFileAcl"
+              Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x001200A9;;;$(var.OwnerSid))" />
+          </File>
+          <ServiceInstall Id="AuraRelayService" Name="RustCoreChromaAura"
+                          DisplayName="RustCore Chroma - Éclairage ASUS"
+                          Description="Suspend ou rétablit LightingService à la demande de Chroma pour conserver une couleur fixe sur la tour."
+                          Type="ownProcess" Start="demand" ErrorControl="normal"
+                          Interactive="no" Vital="yes">
+            <!-- Compte LocalSystem par défaut. L'utilisateur ne peut que lire
+                 le statut et la configuration, démarrer, arrêter et envoyer
+                 les codes de contrôle privés du relais (0x135). -->
+            <PermissionEx Id="RelayServiceAcl"
+              Sddl="D:P(A;;0x000F01FF;;;SY)(A;;0x000F01FF;;;BA)(A;;0x00000135;;;$(var.OwnerSid))" />
+            <ServiceConfig OnInstall="yes" OnReinstall="yes">
+              <RequiredPrivilege Name="SeChangeNotifyPrivilege" />
+            </ServiceConfig>
+          </ServiceInstall>
+          <ServiceControl Id="AuraRelayControl" Name="RustCoreChromaAura"
+                          Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="AuraAccess" Title="Accès personnel à l’éclairage ASUS" Level="1">
+      <ComponentRef Id="AuraRelay" />
+    </Feature>
+  </Package>
+</Wix>

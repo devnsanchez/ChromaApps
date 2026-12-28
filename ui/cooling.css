@@ -1,0 +1,559 @@
+.cc-root {
+  container: cooling / inline-size;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  --cc-soft: var(--soft);
+  --cc-ring: color-mix(in srgb, var(--accent) 45%, var(--line));
+  --cc-pad: clamp(14px, 2cqi, 25px);
+  padding-bottom: 15px;
+}
+.cc-root *,
+.cc-root *::before,
+.cc-root *::after {
+  box-sizing: border-box;
+}
+.cc-root button {
+  min-width: 0;
+  white-space: normal;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.cc-root button:disabled {
+  cursor: default;
+}
+.cc-root :is(button, input, select):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.cc-root :is(input, select) {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.cc-root :is(select, input[type="text"], input[type="number"], input:not([type])) {
+  padding: 7px 10px;
+  height: 34px;
+  min-height: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.cc-root :is(input[type="checkbox"], input[type="range"]) {
+  accent-color: var(--accent);
+  margin: 0;
+  cursor: pointer;
+}
+.cc-root label,
+.cc-root small,
+.cc-root p,
+.cc-root #cc-method,
+.cc-root .cc-graph-head {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cc-root p {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+.cc-top,
+.cc-title,
+.cc-mode,
+.cc-select,
+.cc-graph-head,
+.cc-check,
+.cc-fixed,
+.cc-copy,
+.cc-copy label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cc-top {
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.cc-top .cc-tag {
+  color: var(--muted);
+  font-size: 12px;
+  margin-right: auto;
+}
+.cc-root .cc-alert {
+  color: var(--amber, #f8aa50) !important;
+}
+.cc-mode {
+  gap: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 3px;
+}
+.cc-root .cc-mode button {
+  background: transparent;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.cc-root :is(.cc-mode, .cc-rail-list) button:hover {
+  color: var(--text);
+  background: var(--card);
+}
+.cc-root :is(.cc-mode, .cc-rail-list) button[aria-pressed="true"] {
+  position: relative;
+  color: var(--text);
+  font-weight: 600;
+  background: var(--cc-soft);
+  border-color: transparent;
+}
+.cc-root #cc-save {
+  padding: 8px 13px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.cc-root #cc-save:enabled {
+  color: var(--on);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.cc-block {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  min-width: 0;
+  border-radius: var(--r);
+  padding: var(--cc-pad);
+}
+.cc-columns {
+  display: grid;
+  grid-template-columns: clamp(172px, 22cqi, 252px) minmax(0, 1fr);
+  align-items: start;
+  gap: 15px;
+}
+.cc-stack {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cc-rail {
+  padding: 8px;
+}
+.cc-kicker {
+  padding: 10px 12px 12px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 1.6px;
+}
+.cc-rail-list {
+  display: grid;
+  gap: 3px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cc-rail-list button {
+  display: flex;
+  width: 100%;
+  background: transparent;
+  text-align: left;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  color: var(--text);
+  padding: 11px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.cc-rail-list svg {
+  flex: 0 0 20px;
+  color: var(--muted);
+}
+.cc-rail-list [aria-pressed="true"] svg {
+  color: var(--accent);
+}
+.cc-rail-list button span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.cc-rail-list :is(b, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cc-rail-list small {
+  font-size: 11px;
+  font-weight: 400;
+}
+.cc-rail-list b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.cc-rail-list [data-reading] {
+  color: var(--text);
+}
+.cc-title,
+.cc-graph-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.cc-title > div {
+  min-width: 0;
+}
+.cc-title h3 {
+  font-weight: 600;
+  font-size: 16px;
+  margin: 0 0 3px;
+  overflow-wrap: anywhere;
+}
+.cc-select select {
+  max-width: 185px;
+}
+.cc-root #cc-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 18px 0 20px;
+}
+.cc-root #cc-presets button {
+  padding: 7px 3px;
+  height: 100%;
+  overflow-wrap: anywhere;
+}
+.cc-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 1fr;
+  margin: 0 0 10px;
+}
+.cc-metrics span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.2;
+}
+.cc-metrics span + span {
+  border-left: 1px solid var(--line);
+  padding-left: 2.2cqi;
+}
+.cc-metrics b {
+  font-weight: 600;
+  font-size: clamp(17px, 2.4cqi, 25px);
+  letter-spacing: -0.5px;
+}
+.cc-metrics #cc-root-value {
+  color: var(--accent);
+}
+.cc-root #cc-reason {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--green);
+  min-height: 19px;
+}
+.cc-graph-head {
+  padding: 11px 0 7px;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  min-height: 39px;
+}
+.cc-graph-head .cc-mode button {
+  padding: 3px 11px;
+  font-size: 12px;
+}
+.cc-check {
+  gap: 7px;
+}
+.cc-root #cc-svg {
+  width: 100%;
+  height: 224px;
+  display: block;
+  user-select: none;
+  touch-action: none;
+  overflow: visible;
+}
+#cc-svg .cc-rule,
+#cc-svg .cc-gridline {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+#cc-svg .cc-gridline {
+  opacity: 0.58;
+  stroke-dasharray: 2 4;
+}
+#cc-svg .cc-marker {
+  stroke: var(--green);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  opacity: 0.8;
+}
+#cc-svg text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+#cc-svg .cc-main,
+#cc-svg .cc-alt {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+  fill: none;
+  stroke-linejoin: round;
+}
+#cc-svg .cc-alt {
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-dasharray: 6 6;
+}
+#cc-svg .cc-node {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+  fill: var(--panel);
+}
+#cc-svg [data-point] {
+  cursor: grab;
+}
+#cc-svg [data-point]:active {
+  cursor: grabbing;
+}
+#cc-svg [data-point]:hover .cc-node {
+  fill: var(--accent);
+}
+.cc-root #cc-points {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+.cc-root #cc-plus {
+  padding: 7px 9px;
+  flex: 0 0 auto;
+  color: var(--accent);
+  background: transparent;
+  border: 1px dashed var(--cc-ring);
+  border-radius: 8px;
+}
+.cc-fields {
+  overflow-x: auto;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  padding: 5px 3px 10px;
+  scrollbar-width: thin;
+}
+.cc-fields span {
+  flex: 1 0 44px;
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  place-items: center;
+  align-content: start;
+  position: relative;
+}
+.cc-fields span:first-child {
+  flex: 0 0 19px;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.cc-fields small {
+  display: flex;
+  align-items: center;
+  height: 30px;
+}
+.cc-root .cc-fields input[type="number"] {
+  margin: 0;
+  padding: 3px;
+  font-size: 13px;
+  text-align: center;
+  width: 100%;
+  height: 30px;
+  appearance: textfield;
+}
+.cc-fields input:disabled {
+  color: var(--muted);
+  background: transparent;
+  opacity: 0.85;
+}
+.cc-fields input::-webkit-inner-spin-button,
+.cc-fields input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.cc-root .cc-remove {
+  font-size: 16px;
+  min-height: 18px;
+  line-height: 1;
+  padding: 0 8px;
+  border: none;
+  color: var(--muted);
+  background: transparent;
+}
+.cc-root .cc-remove:hover {
+  color: var(--accent);
+}
+.cc-root p.cc-foot {
+  margin-top: 0;
+}
+.cc-fixed {
+  width: 100%;
+  padding: 8px 0 16px;
+}
+.cc-fixed input {
+  flex: 1;
+}
+.cc-fixed output {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+.cc-detail,
+.cc-note {
+  padding: 15px var(--cc-pad);
+  font-size: 13px;
+}
+.cc-detail summary {
+  font-size: 14px;
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.cc-detail summary small {
+  margin-left: 8px;
+  font-weight: 400;
+}
+.cc-detail summary::marker {
+  color: var(--muted);
+}
+.cc-form,
+.cc-demo {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+#cc-map .cc-form {
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+}
+.cc-form label,
+.cc-demo label {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+.cc-demo {
+  margin: 0 0 15px;
+  padding: 14px 18px;
+  border-color: var(--cc-ring);
+}
+.cc-demo label:has(output) {
+  grid-template-columns: 1fr auto;
+}
+.cc-demo input {
+  width: 100%;
+  grid-column: 1/-1;
+}
+.cc-demo output {
+  color: var(--text);
+}
+.cc-copy,
+.cc-root #cc-plan {
+  margin-top: 12px;
+}
+.cc-copy,
+.cc-copy label {
+  flex-wrap: wrap;
+}
+.cc-copy select {
+  max-width: 18em;
+}
+.cc-table {
+  max-height: 240px;
+  overflow: auto;
+  margin: 10px 0 0;
+}
+.cc-table table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+}
+.cc-table th {
+  background: var(--card);
+  position: sticky;
+  top: 0;
+}
+.cc-table :is(td, th) {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line);
+}
+@container cooling (max-width: 840px) {
+  .cc-columns {
+    grid-template-columns: 165px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .cc-rail-list button {
+    gap: 8px;
+    padding: 10px 6px;
+  }
+  .cc-root #cc-presets button {
+    font-size: 12px;
+  }
+  .cc-title {
+    gap: 5px;
+  }
+  .cc-select {
+    gap: 5px;
+  }
+  .cc-select select {
+    max-width: 165px;
+  }
+}
+@container cooling (max-width: 715px) {
+  .cc-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cc-rail-list {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .cc-rail-list button {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 7px 10px;
+  }
+  .cc-kicker,
+  .cc-rail-list [data-reading] {
+    display: none;
+  }
+  .cc-top {
+    gap: 6px;
+  }
+  .cc-top .cc-mode button {
+    font-size: 12px;
+    padding: 5px 8px;
+  }
+}
+@container cooling (max-width: 475px) {
+  .cc-root #cc-presets {
+    grid-template-columns: 1fr 1fr;
+  }
+  .cc-title {
+    align-items: start;
+    flex-direction: column;
+  }
+  .cc-top .cc-tag {
+    order: 2;
+    width: 100%;
+  }
+  .cc-root #cc-points {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cc-metrics b {
+    font-size: 14px;
+  }
+}
