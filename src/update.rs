@@ -64,6 +64,7 @@ fn assistant(startup: bool) -> Result<Command> {
     let mut command = Command::new(pilot()?);
     command
         .args(["update", "chroma"])
+        .env_remove("RUSTPILOT_BATCH_V1")
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null());
     if startup {
@@ -78,11 +79,16 @@ fn assistant(startup: bool) -> Result<Command> {
 }
 
 pub fn check_at_startup() {
-    let _ = std::thread::Builder::new().spawn(|| {
-        if let Ok(mut command) = assistant(true) {
-            let _ = command.spawn();
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("release-check".into())
+        .spawn(|| {
+            loop {
+                if let Ok(mut command) = assistant(true) {
+                    let _ = command.status();
+                }
+                std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+            }
+        });
 }
 
 fn program(variable: &str, relative: &str) -> Result<Command> {

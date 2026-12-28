@@ -34,20 +34,39 @@ enum Msg {
     Smoke(String),
 }
 
-// The main view and the mini-monitor share this window. Match the panel,
-// text and line colors in style.css without changing the Windows accent.
+// DWM expects COLORREF (BGR). Follow the main and mini-monitor CSS.
+fn frame_colors(light: bool) -> [u32; 3] {
+    if light {
+        [0xf8f5f2, 0x2c2218, 0xe0dad3]
+    } else {
+        [0x191411, 0xf8f5f2, 0x403730]
+    }
+}
+
+#[test]
+fn frame_matches_css() {
+    let (dark, light) = include_str!("../ui/style.css")
+        .split_once(":root.light")
+        .unwrap();
+    for (is_light, rules) in [(false, dark), (true, light)] {
+        for (key, color) in ["bg", "text", "line"]
+            .into_iter()
+            .zip(frame_colors(is_light))
+        {
+            let [r, g, b, _] = color.to_le_bytes();
+            assert!(rules.contains(&format!("--{key}: #{r:02x}{g:02x}{b:02x};")));
+        }
+    }
+}
+
 fn frame_theme(window: &tao::window::Window, light: bool) {
     use tao::platform::windows::WindowExtWindows;
     use windows_sys::Win32::Graphics::Dwm::*;
 
-    let (panel, text, line) = if light {
-        (0xffffff, 0x222222, 0xdadada)
-    } else {
-        (0x1d1d1d, 0xf5f5f5, 0x373737)
-    };
+    let [base, text, line] = frame_colors(light);
     for (attribute, value) in [
         (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(!light)),
-        (DWMWA_CAPTION_COLOR, panel),
+        (DWMWA_CAPTION_COLOR, base),
         (DWMWA_TEXT_COLOR, text),
         (DWMWA_BORDER_COLOR, line),
     ] {
@@ -187,7 +206,7 @@ fn run() -> Result<()> {
     let dir = base.clone();
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(html())
-        .with_background_color((20, 20, 20, 255))
+        .with_background_color((17, 20, 25, 255))
         .with_initialization_script(if bench {
             "window.chromaSmoke=true;window.benchmark=true;"
         } else if smoke {

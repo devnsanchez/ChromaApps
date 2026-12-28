@@ -1,4 +1,4 @@
-# RustCore Chroma 0.3.12
+# RustCore Chroma 0.3.13
 
 Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 
@@ -55,12 +55,12 @@ Les mesures et les LED compatibles sont autonomes. Le contrôle des moteurs est 
 
 Dans **Paramètres → Application**, les deux options fonctionnent indépendamment.
 
-- **Fermer dans la zone de notification** est coché par défaut. La croix masque la fenêtre. Un clic sur l’icône près de l’horloge rouvre Chroma. Un clic droit donne accès à **Quitter**. Décoche la case pour quitter directement avec la croix. Si Windows ne peut pas créer l’icône, la fenêtre reste accessible et la croix permet de quitter.
+- **Fermer dans la zone de notification** est facultatif. Une fois la case cochée, la croix masque la fenêtre. Un clic sur l’icône près de l’horloge rouvre Chroma. Un clic droit donne accès à **Quitter**. Décoche la case pour quitter directement avec la croix. Si Windows ne peut pas créer l’icône, la fenêtre reste accessible et la croix permet de quitter.
 - **Démarrer avec Windows dans la zone de notification** ouvre Chroma en arrière-plan à la connexion du compte actuel. Décoche cette option avant de déplacer ou désinstaller l’application. Une entrée appartenant à une autre copie reste protégée.
 
 ## Mettre à jour Chroma
 
-À chaque démarrage normal, y compris dans la zone de notification, Chroma demande à RustPilot de vérifier en arrière-plan les publications GitHub. Si une mise à jour est disponible, l’assistant te propose d’installer le paquet Windows déjà compilé. Le contrôle nécessite une version compatible de RustPilot. Les tests, l’assistant matériel et la CLI ne déclenchent aucune vérification.
+La fenêtre et le mini-moniteur reprennent la palette graphite et bleue de la suite. Les couleurs de tes appareils restent indépendantes. Au démarrage, puis toutes les six heures, même dans la zone de notification, Chroma demande à RustPilot de vérifier en arrière-plan la dernière version stable publiée sur GitHub. Si une mise à jour est disponible, l’assistant te propose d’installer le paquet Windows déjà compilé. Le contrôle nécessite une version compatible de RustPilot. Les tests, l’assistant matériel et la CLI ne déclenchent aucune vérification.
 
 Dans **Paramètres → RustCore Chroma**, choisis **Mettre à jour**. Chroma utilise en priorité l’assistant livré avec RustApps. Une fois la mise à jour acceptée, Chroma quitte de lui-même si la scène est enregistrée et les contrôleurs libres. L’assistant le relance après vérification de l’installation. Si l’assistant attend, sauvegarde tes réglages, rends les contrôleurs et arrête les suivis actifs. Si nécessaire, sélectionne **Quitter RustCore Chroma**. Si l’assistant manque, **Voir sur GitHub** ouvre le [dépôt du projet](https://github.com/devnsanchez/RustCore-Chroma).
 

@@ -39,16 +39,19 @@ function fixture(inputs = {"#dialog":{}}) {
   return {run, inputs, calls, writes, commands, saves, idle};
 }
 
-test("both themes use neutral surfaces, text and focus", () => {
+test("both themes use the suite surfaces, text, controls and focus", () => {
   const css = fs.readFileSync("ui/style.css", "utf8");
   const palettes = [...css.matchAll(/:root(?:\.light)?\s*\{([^}]+)\}/g)];
   assert.equal(palettes.length, 2);
-  for (const [, declarations] of palettes) {
+  const expected = [
+    ["111419","191d23","242a32","303740","8795a5","f2f5f8","aab5c2","101b25","c8e5ff","92c8f6"],
+    ["f2f5f8","ffffff","e6ebf0","d3dae0","697786","18222c","505f6f","ffffff","114574","185a8d"],
+  ];
+  for (const [index, [, declarations]] of palettes.entries()) {
     const palette = Object.fromEntries([...declarations.matchAll(/--(\w+):\s*#([\da-f]+);/gi)]
       .map(([, name, value]) => [name, value]));
-    for (const name of ["bg", "panel", "card", "line", "border", "text", "muted", "on", "focus"]) {
-      assert.match(palette[name], /^([\da-f]{1,2})\1\1$/i, name);
-    }
+    const roles = ["bg", "panel", "card", "line", "border", "text", "muted", "on", "focus", "accent"];
+    assert.deepEqual(roles.map(role => palette[role]), expected[index]);
   }
 });
 
