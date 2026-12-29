@@ -68,6 +68,7 @@ impl Request {
         self.valid(seconds())
             && chroma::WRITES.load(std::sync::atomic::Ordering::SeqCst) == 0
             && !chroma::lease::in_progress()
+            && !chroma::cooling::controlling()
     }
 
     pub fn consume_if_idle(&self) -> bool {

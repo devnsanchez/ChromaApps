@@ -1,10 +1,17 @@
-//! Thermal planning and simulation only. This module has no hardware handles.
+//! Profiling and simulation share validation with the opt-in controller.
 //! Untrusted profiles, CLI actions and the editor all pass through validate().
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod asus;
+mod control;
+mod gpu;
 mod kraken;
+pub use control::{connected, controlling, helper, shutdown, startup};
+pub(crate) fn monitor(sample: &mut Value) {
+    control::monitor(sample);
+}
 
 const STALE_MS: u64 = 10_000;
 type Curve = Vec<[u8; 2]>;
@@ -69,16 +76,16 @@ impl Channel {
         }
     }
 
-    fn blocked(self) -> &'static str {
+    fn requirements(self) -> &'static str {
         match self {
             Self::KrakenPump | Self::KrakenFan => {
-                "Les deux canaux partagent les mêmes températures. Courbes initiales illisibles et retour via CAM non vérifié."
+                "Courbes sur liquide, sans filtrage logiciel. Les deux canaux sont programmés ensemble."
             }
             Self::Gpu => {
-                "La reprise automatique par la carte graphique après un arrêt brutal reste à vérifier."
+                "Commande des ventilateurs NVIDIA en groupe. Retour au pilote en fin de session."
             }
-            Self::Aio => "Le câblage de la pompe est inconnu. Conserver la commande existante.",
-            _ => "Le canal Windows et la reprise autonome par Q-Fan restent à vérifier.",
+            Self::Aio => "Pour la prise AIO_PUMP, seule une consigne à 100 % est autorisée.",
+            _ => "Service ASUS et sonde CPU requis. Minimum 60 %, puis 100 % dès 70 °C sur le CPU.",
         }
     }
 }
@@ -100,7 +107,16 @@ struct Profile {
 
 impl Profile {
     fn preset(channel: Channel, source: Source, name: &str) -> Result<Self> {
+        // ASUS will clamp lower commands to 60 %. Keep the three presets
+        // distinct even at idle, without invalidating older saved curves.
+        let board = matches!(
+            channel,
+            Channel::Cha1 | Channel::Cha2 | Channel::Cha3 | Channel::Cpu
+        );
         let duties = match name {
+            "quiet" if board => [60, 60, 62, 70, 85, 100],
+            "balanced" if board => [65, 68, 72, 81, 93, 100],
+            "performance" if board => [75, 78, 84, 92, 98, 100],
             "quiet" => [30, 35, 44, 60, 80, 100],
             "balanced" => [35, 43, 55, 74, 90, 100],
             "performance" => [50, 62, 75, 88, 98, 100],
@@ -452,10 +468,80 @@ pub fn validate_settings(v: &Value) -> Result<()> {
     Ok(())
 }
 
+const BOARD_KEYS: &[&str] = &[
+    "cpu_temp",
+    "cpu_rpm",
+    "cpu_opt_rpm",
+    "cha1_rpm",
+    "cha2_rpm",
+    "cha3_rpm",
+    "aio_rpm",
+];
+fn merge_board(out: &mut Value, data: &Value) {
+    for &k in BOARD_KEYS {
+        if data[k].is_number() {
+            out[k] = data[k].clone();
+            if let Some(reasons) = out["reasons"].as_object_mut() {
+                reasons.remove(k);
+            }
+        } else if out[k].is_null() {
+            out[k] = Value::Null;
+            out["reasons"][k] = if data["reasons"][k].is_string() {
+                data["reasons"][k].clone()
+            } else if k == "cpu_temp" {
+                json!("Température CPU absente. Autorise l’accès ASUS dans Refroidissement.")
+            } else {
+                json!("Aucun retour de vitesse ASUS sur cette prise.")
+            };
+        }
+    }
+}
+pub(crate) fn board_sample(out: &mut Value) {
+    // On systems which require approval, do not ask DCOM repeatedly every
+    // three seconds. The helper uses its own token after explicit consent.
+    static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let data = if connected() {
+        json!({})
+    } else if let Some(message) = DENIED.get() {
+        json!({"reasons":{"cpu_temp":message}})
+    } else {
+        asus::sample().unwrap_or_else(|e| {
+            let message = e.to_string();
+            if e.is::<asus::AccessDenied>() {
+                let _ = DENIED.set(message.clone());
+            }
+            json!({"reasons":{"cpu_temp":message}})
+        })
+    };
+    merge_board(out, &data);
+}
+pub fn is_command(action: &str) -> bool {
+    matches!(
+        action,
+        "cooling.connect"
+            | "cooling.disconnect"
+            | "cooling.apply"
+            | "cooling.restore"
+            | "cooling.kraken_apply"
+            | "cooling.kraken_full"
+    )
+}
+pub(crate) fn command(req: &Value, gui: bool) -> Result<Value> {
+    ensure!(
+        gui || req.get("live").is_none(),
+        "Le réglage direct est réservé à l’éditeur de refroidissement."
+    );
+    match req["action"].as_str() {
+        Some("cooling.kraken_apply" | "cooling.kraken_full") => kraken::apply(req),
+        _ if gui => control::command(req),
+        _ => bail!("Une session de régulation continue exige l’application Chroma ouverte."),
+    }
+}
 pub fn run(req: &Value) -> Result<Value> {
     let channel =
         || serde_json::from_value::<Channel>(req["channel"].clone()).context("Canal inconnu.");
     match req["action"].as_str().unwrap_or_default() {
+        "cooling.check" => control::refresh(),
         "cooling.catalog" => {
             let channels: Vec<_> = [
                 Channel::KrakenFan,
@@ -470,7 +556,8 @@ pub fn run(req: &Value) -> Result<Value> {
             .into_iter()
             .map(|c| {
                 json!({"id":c,"floor":c.floor(),"source": c.default_source(),
-                    "writable":false,"blocked":c.blocked()})
+                    "control":match c {Channel::KrakenFan|Channel::KrakenPump=>"kraken",Channel::Gpu=>"gpu",_=>"asus"},
+                    "requirements":c.requirements()})
             })
             .collect();
             Ok(
@@ -497,7 +584,7 @@ pub fn run(req: &Value) -> Result<Value> {
         "cooling.validate" => {
             let p = read_profile(&req["profile"])?;
             Ok(
-                json!({"profile":p, "candidate":p.onboard_candidate(), "writable":false, "blocked":p.channel.blocked()}),
+                json!({"profile":p, "candidate":p.onboard_candidate(), "writable":false, "requirements":p.channel.requirements()}),
             )
         }
         "cooling.preview" | "cooling.simulate" => {
@@ -505,10 +592,6 @@ pub fn run(req: &Value) -> Result<Value> {
             preview(req, &p, req["action"] == "cooling.simulate")
         }
         "cooling.kraken_plan" => kraken::plan(req),
-        "cooling.apply" | "cooling.restore" | "cooling.identify" => {
-            let c = channel()?;
-            bail!("Aucune écriture autorisée. {}", c.blocked())
-        }
         _ => bail!("Commande de refroidissement inconnue."),
     }
 }
@@ -536,6 +619,23 @@ mod tests {
         assert!(validate_settings(&settings).is_err());
         settings["channels"]["kraken_fan"]["profile"] = json!(profile(Channel::KrakenPump));
         assert!(validate_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn board_presets_give_distinct_commands_even_below_35_celsius() {
+        for channel in [Channel::Cha1, Channel::Cha2, Channel::Cha3, Channel::Cpu] {
+            let [quiet, balanced, performance] = ["quiet", "balanced", "performance"]
+                .map(|name| Profile::preset(channel, Source::Cpu, name).unwrap())
+                .map(|p| p.duty(&p.points, 32.).round() as u8);
+            assert!(60 <= quiet && quiet < balanced && balanced < performance);
+        }
+    }
+
+    #[test]
+    fn live_kraken_requests_are_editor_only() {
+        let err =
+            command(&json!({"action":"cooling.kraken_apply","live":true}), false).unwrap_err();
+        assert!(err.to_string().contains("éditeur"));
     }
 
     #[test]

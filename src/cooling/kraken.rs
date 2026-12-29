@@ -1,13 +1,23 @@
-//! Kraken X2 table compiler and in-memory fault model.
+//! Kraken X2 table compiler, simulator and explicit onboard transfers.
 //!
 //! The 36 temperatures are shared by both channels. A complete image requires
-//! 72 independent reports. Nothing here opens a device, sends a report, reads
-//! the active table, or exposes raw bytes to RPC callers.
+//! 72 independent reports. Only apply() opens a writable handle. The protocol
+//! does not report the active tables. No raw bytes are exposed to RPC callers.
 //! Protocol reference: liquidctl/driver/kraken2.py, set_speed_profile.
 use super::{Channel, Profile, read_profile};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+mod onboard;
+
+pub(super) fn probe() -> Result<Value> {
+    onboard::probe()
+}
+
+pub(super) fn apply(req: &Value) -> Result<Value> {
+    onboard::apply(req)
+}
 
 const COUNT: usize = 36;
 const TOTAL: usize = 2 * COUNT;
@@ -111,7 +121,7 @@ impl Pair {
     }
 }
 
-/// Private representation only. No constructor from user bytes or HID backend.
+/// Private representation only. No constructor from user bytes.
 struct Report([u8; LENGTH]);
 
 impl Report {
@@ -293,7 +303,7 @@ pub(super) fn plan(req: &Value) -> Result<Value> {
     simulation["fault"] = req["fault"].clone();
     Ok(
         json!({"rows":target.rows(),"columns":["liquid_c","fan_pct","pump_pct"],"writable":false,
-        "sent":false,"firmware_min":4,"blocked":Channel::KrakenPump.blocked(),"simulation":simulation}),
+        "sent":false,"firmware_min":4,"requirements":Channel::KrakenPump.requirements(),"simulation":simulation}),
     )
 }
 

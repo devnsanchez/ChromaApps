@@ -80,7 +80,33 @@
   color: var(--muted);
   font-size: 12px;
   margin-right: auto;
+  overflow-wrap: anywhere;
 }
+.cc-root [hidden] { display: none !important; }
+.cc-control, .cc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cc-control {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.cc-control > div:first-child {
+  flex: 1 1 220px;
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.cc-control small { overflow-wrap: anywhere; }
+.cc-control #cc-warning { flex-basis: 100%; }
+.cc-root #cc-state { color: var(--accent); }
+.cc-root .cc-rail-list .cc-owned svg,
+.cc-root .cc-rail-list .cc-owned [data-reading] { color: var(--green); }
 .cc-root .cc-alert {
   color: var(--amber, #f8aa50) !important;
 }
@@ -109,18 +135,9 @@
   background: var(--cc-soft);
   border-color: transparent;
 }
-.cc-root #cc-save {
-  padding: 8px 13px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  border-radius: 6px;
+.cc-root #cc-persistence {
+  overflow-wrap: anywhere;
   color: var(--muted);
-}
-.cc-root #cc-save:enabled {
-  color: var(--on);
-  background: var(--accent);
-  border-color: var(--accent);
-  font-weight: 600;
 }
 .cc-block {
   background: var(--panel);

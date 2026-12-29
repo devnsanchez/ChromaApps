@@ -216,14 +216,15 @@ function save() {
 window.prepareUpdate = () => {
   if (!ready || installingSetup || busy || liveBusy() || settling() || liveSaveTimer || moving || dlg.open || osdBusy || stream || ambient ||
       rulesBusy || rulePermit || aura.active || directSession.active || camSession.active ||
-      sample.kraken_watching || rpc.size || pendingSaves || savedSettings !== JSON.stringify(S) ||
-      $("dialog[open]") || $("#cc-save:not(:disabled)") ||
+      sample.kraken_watching || sample.cooling_control?.active?.length || rpc.size || pendingSaves || savedSettings !== JSON.stringify(S) ||
+      $("dialog[open]") || window.coolingBusy?.() ||
       ($("#leds") && ($("#leds").value !== String(S.boardLeds || "") ||
         $("#boardMethod").value !== (S.outputMethod || "auto")))) return;
   command("quitForUpdate");
 };
 const api = {
   call,
+  dialog,
   save,
   getSettings: () => S,
   toast: notify,
@@ -321,6 +322,7 @@ function setColor(c) {
   }
   for (const input of $$("[data-pixel]")) input.value = c;
   updateColor();
+  updateAnimation();
   liveScene(keys);
 }
 function colorFor(k, t = performance.now()) {
@@ -343,11 +345,14 @@ function colorFor(k, t = performance.now()) {
   if (m === "battery" && Number.isFinite(razer.battery)) c = mix("#FF3641", "#56DF97", razer.battery / 100);
   if (m === "audio" && ambient?.mode === m) f *= 0.08 + 0.92 * ambient.level;
   if (m === "screen" && ambient?.mode === m && valid(ambient.color)) c = ambient.color;
-  for (const l of sc.layers)
-    if (l.zones.includes(k) && !sc.pausedLayers.includes(k)) {
+  // A layer replaces the colour outright. Only the top matching one is visible.
+  if (sc.layers.length && !sc.pausedLayers.includes(k)) {
+    const l = sc.layers.findLast(layer => layer.zones.includes(k));
+    if (l) {
       let at = l.at / 100;
       c = mix(l.a, l.b, phase < at ? phase / at : (1 - phase) / (1 - at));
     }
+  }
   if (sc.cal[k]) {
     let [h, s, v] = toHSV(c);
     c = hex(hsv(h + sc.cal[k], s, v));
@@ -536,40 +541,42 @@ async function drainOutput(out, settled = false) {
   }
 }
 function paint() {
-  const root = document.documentElement;
-  for (const [k, v] of Object.entries(current(zones)))
-    if (root.style.getPropertyValue("--z-" + k) !== v) root.style.setProperty("--z-" + k, v);
+  if (!dashboardVisible()) return;
+  const root = document.documentElement, now = performance.now();
+  for (const k of zones) {
+    const value = colorFor(k, now);
+    if (root.style.getPropertyValue("--z-" + k) !== value) root.style.setProperty("--z-" + k, value);
+  }
 }
 let animator;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function needsAnimation() {
+  if (!dashboardVisible() || muted || reducedMotion.matches || !["home", "studio", "display"].includes(page))
+    return false;
+  const sc = scene();
+  return zones.some(k => {
+    const effect = sc.modes[k] || sc.mode;
+    if (effect === "off") return false;
+    if (!sc.pausedLayers.includes(k) && sc.layers.some(layer => layer.zones.includes(k))) return true;
+    if (effect === "react") return performance.now() - pulse < 900;
+    if (effect === "audio" || effect === "screen") return ambient?.mode === effect;
+    return ["breath", "wave", "rainbow", "gradient"].includes(effect);
+  });
+}
 function updateAnimation() {
-  clearInterval(animator);
-  animator = null;
-  if (
-    hidden ||
-    mini ||
-    !["home", "studio", "display"].includes(page) ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches
-  )
-    return;
-  if (
-    zones.some(
-      (k) =>
-        !["off", "fixed", "temperature", "battery"].includes(scene().modes[k] || scene().mode) ||
-        scene().layers.length,
-    )
-  )
-    animator = setInterval(tick, 66);
+  if (needsAnimation()) {
+    if (animator == null) animator = setInterval(tick, 66);
+  } else if (animator != null) {
+    clearInterval(animator);
+    animator = null;
+  }
 }
 function tick() {
-  if (
-    !hidden &&
-    !mini &&
-    ["home", "studio", "display"].includes(page) &&
-    !matchMedia("(prefers-reduced-motion: reduce)").matches &&
-    zones.some((k) => !["off", "fixed"].includes(scene().modes[k] || scene().mode) || scene().layers.length)
-  )
-    paint();
+  // Paint the final value when a pulse ends, then let the view sleep.
+  paint();
+  updateAnimation();
 }
+reducedMotion.addEventListener("change", updateAnimation);
 function dialog(title, body, ok = "Continuer", callback) {
   if (dlg.open) dlg.close();
   dlg.setAttribute("aria-label", title);
@@ -604,6 +611,7 @@ function bindRange(id, fn, unit = "%", keys = picked) {
   el.oninput = () => {
     $("#" + id + "Val").textContent = el.value + unit;
     fn(+el.value);
+    updateAnimation();
     paint();
     liveScene(keys());
   };
@@ -950,6 +958,7 @@ function studio() {
         const layer = sc.layers[+el.dataset.layer];
         layer[el.dataset.field] = el.value;
         sc.pausedLayers = sc.pausedLayers.filter(k => !layer.zones.includes(k));
+        updateAnimation();
         liveScene(layer.zones);
       } else {
         sc.second = el.value;
@@ -1295,13 +1304,14 @@ async function rules() {
     rulesBusy ||
     busy || liveBusy() || settling() ||
     dlg.open ||
-    (page === "cooling" && $("#cc-save:not(:disabled)")) ||
+    window.coolingBusy?.() ||
     (!S.rules.length && !ruleLive)
   )
     return;
   rulesBusy = true;
   try {
-    const active = await call("rules.active", { names: S.rules.map((r) => r.exe).filter(Boolean) });
+    const names = paused ? [] : [...new Set(S.rules.map(r => r.exe).filter(Boolean))];
+    const active = names.length ? await call("rules.active", { names }) : [];
     let d = new Date(),
       time = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
     const match = paused
@@ -1426,7 +1436,7 @@ function migration() {
   main.innerHTML = `<div class="stack"><div class="spread"><h2>Gestionnaires et profils</h2>${button("refresh", "RefreshCw", "Actualiser", "small")}</div>
  ${managersPanel()}<div class="grid2">${showCam ? `<article class="pad stack"><h2>NZXT CAM <small>${esc(cam?.version)}</small></h2>
  <div class="row warn">${ic("TriangleAlert")} À conserver pour le refroidissement</div>
- <p>Les courbes sont modifiables en simulation. La pompe reste gérée par le Kraken et CAM. La récupération autonome de la régulation reste à valider.</p>
+ <p>La page Refroidissement permet de programmer les deux courbes sur liquide du Kraken. Conserve tes profils CAM pour revenir aux réglages d’origine.</p>
  <div class="line"></div><h3>${esc(c.name || "Aucun profil CAM")}</h3>
  ${["logo", "ring", "all"].map((k) => `<div class="spread">${k === "all" ? "Entrée globale" : names[k]}<span class="row mono">${swatch(c[k])}${esc(c[k] || "—")}</span></div>`).join("")}
  <p class="muted sm">Les zones distinctes priment dans l’aperçu. La valeur globale reste conservée à part. La priorité sur le matériel reste à confirmer.</p>
@@ -1434,7 +1444,7 @@ function migration() {
  ${button("cam", "Import", "Importer les couleurs fixes (" + camProfiles().length + ")") + button("nav:cooling", "Fan", "Voir les courbes")}
  </article>` : ""}${showAsus ? `<article class="pad stack"><h2>Armoury Crate <small>${esc(asus?.version)}</small></h2>
  <div class="row warn">${ic("TriangleAlert")} Autonomie à vérifier</div>
- <p>Le mode direct requiert la disponibilité des interfaces ASUS. Le mode Aura dépend encore du service ASUS. Q-Fan reste en place pour les ventilateurs.</p>
+ <p>Le mode Aura dépend du service ASUS. La ventilation se règle séparément dans Refroidissement, si le service de ventilation ASUS accepte l’accès.</p>
  <div class="line"></div><h3>Réglages récupérables</h3>
  ${(a.scenarios || []).map((r) => `<div class="spread">${esc(r.name)}<small>${esc(r.mode)}</small></div>`).join("")}
  ${(a.aura?.scenes || []).map((r) => `<div class="box"><b>${esc(r.device)} · ${esc(r.state)}</b><p class="muted sm">${r.enabled ? "Activé" : "Inactif"} · ${r.leds.length} entrées LED</p></div>`).join("") || "<small>Aucun profil Aura reconnu.</small>"}
@@ -1585,7 +1595,7 @@ async function finishLighting() {
     // Let pending USB writes finish. A transient Razer frame is insufficient
     // when the application is closed immediately after picking a colour.
     const deadline = Date.now() + 12000;
-    while (liveBusy() || settling()) {
+    while (liveBusy() || settling() || window.coolingBusy?.()) {
       if (Date.now() >= deadline) return window.busyQuit();
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -1679,46 +1689,86 @@ function theme() {
   command("frameTheme", { light });
 }
 matchMedia("(prefers-color-scheme:light)").addEventListener("change", theme);
+const meterKeys = [
+  ["cpu_temp", "CPU", "Cpu", "°C"],
+  ["gpu_temp", "GPU", "Microchip", "°C"],
+  ["liquid_temp", "Liquide", "Droplets", "°C"],
+  ["pump_rpm", "Pompe", "Fan", "tr/min"],
+];
+let fullMeters, miniMeters;
+function createMeters(compact) {
+  // The footer and mini view live outside the page replaced by render().
+  const container = compact ? $("#mini") : $("#meters");
+  if (compact) {
+    container.innerHTML =
+      `<div class="spread"><b>RustCore Chroma</b>${button("full", "Maximize2", "Agrandir", "sq flat")}</div><div class="grid2">` +
+      meterKeys.map(([, title, icon]) =>
+        `<div class="box spread">${ic(icon)} <small>${title}</small><b></b></div>`).join("") + "</div>";
+  } else {
+    container.innerHTML = meterKeys.map(([k, title, icon]) =>
+      `<button data-act="meter:${k}">${ic(icon, 21)}<div><small>${title}</small><strong><span></span><small class="reason"></small></strong></div>` +
+      '<svg viewBox="0 0 90 30" class="spark" style="display:none"><polyline fill="none" stroke="var(--accent)" stroke-width="1.7"/></svg></button>').join("");
+  }
+  return [...container.querySelectorAll(compact ? ".box" : "button")].map(node => ({
+    node, value:node.querySelector(compact ? "b" : "strong span"),
+    reason:node.querySelector(".reason"), line:node.querySelector("polyline"),
+  }));
+}
 function drawMeters() {
-  const keys = [
-    ["cpu_temp", "CPU", "Cpu", "°C"],
-    ["gpu_temp", "GPU", "Microchip", "°C"],
-    ["liquid_temp", "Liquide", "Droplets", "°C"],
-    ["pump_rpm", "Pompe", "Fan", "tr/min"],
-  ];
-  const stat = ([k, title, i, unit], mini = false) => {
-    const v = sample[k],
-      txt = Number.isFinite(v) ? Math.round(v) + " " + unit : "—",
-      hint = sample.reasons?.[k] || title;
-    if (mini)
-      return `<div class="box spread" title="${esc(hint)}">${ic(i)} <small>${title}</small><b>${txt}</b></div>`;
-    let a = history
-        .slice(-32)
-        .map((r) => r[k])
-        .filter(Number.isFinite),
-      min = Math.min(...a),
-      max = Math.max(...a);
-    return `<button title="${esc(hint)}" data-act="meter:${k}">${ic(i, 21)}<div><small>${title}</small><strong>${txt}${!Number.isFinite(v) ? ` <small class="reason">${k === "cpu_temp" && Number.isFinite(sample.cpu_load) ? "Charge " + Math.round(sample.cpu_load) + " %" : hint.includes("CAM") ? "CAM actif" : "Indisponible"}</small>` : ""}</strong></div>${a.length > 1 ? `<svg viewBox="0 0 90 30" class="spark"><polyline fill="none" stroke="var(--accent)" stroke-width="1.7" points="${a.map((v, i) => [(i * 90) / (a.length - 1), 26 - ((v - min) * 21) / Math.max(3, max - min)].join(",")).join(" ")}"/></svg>` : ""}</button>`;
-  };
-  $("#meters").innerHTML = keys.map((k) => stat(k)).join("");
-  $("#mini").innerHTML =
-    `<div class="spread"><b>RustCore Chroma</b>${button("full", "Maximize2", "Agrandir", "sq flat")}</div><div class="grid2">${keys.map((k) => stat(k, true)).join("")}</div>`;
+  if (hidden || document.hidden) return;
+  const meters = mini ? (miniMeters ??= createMeters(true)) : (fullMeters ??= createMeters(false));
+  const recent = mini ? null : history.slice(-32);
+  for (const [i, [k, title, , unit]] of meterKeys.entries()) {
+    const {node, value, reason, line} = meters[i];
+    const v = sample[k], hint = sample.reasons?.[k] || title;
+    const valid = Number.isFinite(v), text = valid ? Math.round(v) + " " + unit : "—";
+    if (node.title !== hint) node.title = hint;
+    if (value.textContent !== text) value.textContent = text;
+    if (mini) continue;
+    const detail = valid ? "" : k === "cpu_temp" && Number.isFinite(sample.cpu_load)
+      ? " Charge " + Math.round(sample.cpu_load) + " %" : hint.includes("CAM") ? " CAM actif" : " Indisponible";
+    if (reason.textContent !== detail) reason.textContent = detail;
+    const a = recent.map(r => r[k]).filter(Number.isFinite);
+    const display = a.length > 1 ? "" : "none";
+    if (line.ownerSVGElement.style.display !== display) line.ownerSVGElement.style.display = display;
+    if (a.length < 2) continue;
+    const min = Math.min(...a), range = Math.max(3, Math.max(...a) - min);
+    const points = a.map((v, i) => `${i * 90 / (a.length - 1)},${26 - (v - min) * 21 / range}`).join(" ");
+    if (line.getAttribute("points") !== points) line.setAttribute("points", points);
+  }
+}
+function dashboardVisible() {
+  return !hidden && !mini && !document.hidden;
+}
+function resumeDashboard() {
+  if (!ready || hidden || document.hidden) return;
+  drawMeters();
+  if (mini) return;
+  paint();
+  if (page === "monitor") window.refreshMonitor?.(api);
+  if (page === "cooling") window.coolingTick?.(sample);
+  if (scanDeferred) pollDevices().catch(e => notify(e.message));
 }
 window.onSample = (v) => {
   sample = v;
   discoverRazer(v.razer_hid).catch(() => {});
   updateKrakenPanel(v);
   if (v.asus_session) updateAsusPanel(v.asus_session);
-  history.push(v);
+  // Only numeric readings (including the timestamp) feed charts and CSV.
+  // Keep the full diagnostics and controller profiles on the latest sample only.
+  const row = {};
+  for (const key in v) if (Number.isFinite(v[key])) row[key] = v[key];
+  history.push(row);
   if (history.length > 1200) history.shift();
-  if (!hidden) {
-    drawMeters();
+  drawMeters();
+  const visible = dashboardVisible();
+  if (visible) {
     paint();
     if (asusSetup?.busy && !setupBusy()) checkSetup(true);
     else paintSetup();
+    if (page === "cooling") window.coolingTick?.(v);
   }
-  if (page === "cooling" && !hidden) window.coolingTick?.(v);
-  window.monitorTick?.(v, api);
+  window.monitorTick?.(v, api, visible);
 };
 function render(key) {
   if (!ready) return;
@@ -1745,7 +1795,7 @@ function render(key) {
 
 let razerHid = null, razerRead = 0, scanningRazer = false;
 const hasRazer = () => zones.some(k => ["mouse", "keyboard", "dock"].includes(k));
-const canScanRazer = () => ready && !hidden && !closing && !window.chromaSmoke && !window.benchmark &&
+const canScanRazer = () => ready && dashboardVisible() && !closing && !window.chromaSmoke && !window.benchmark &&
   !busy && !moving && !liveBusy() && !settling() && !stream && !dlg.open;
 
 async function readRazer() {
@@ -1761,13 +1811,17 @@ async function readRazer() {
 // Use the existing sensor tick. Only a topology change requires a new inventory
 // and a guarded feature read. Never apply the current scene on connection.
 async function discoverRazer(products) {
-  if (!Array.isArray(products) || scanningRazer || !canScanRazer()) return;
+  if (!Array.isArray(products) || scanningRazer || scanningDevices || !canScanRazer()) return;
   const signature = products.join(",");
   if (signature === razerHid) return;
   scanningRazer = true;
   try {
     const old = zones.join();
-    if (razerHid !== null || products.length > 0 || hasRazer()) await refresh();
+    if (razerHid !== null || products.length > 0 || hasRazer()) {
+      await refresh();
+      scanDeferred = false;
+      lastCheck = lastScan = Date.now();
+    }
     if (!canScanRazer() || !await readRazer() || !canScanRazer()) return;
     razerHid = signature;
     if (["diagnostic", "home", "migration"].includes(page)) render();
@@ -1777,10 +1831,10 @@ async function discoverRazer(products) {
   }
 }
 
-async function refresh() {
+async function refresh(checked) {
   const [a, b, c, session, cam] = await Promise.all([
     call("inventory"),
-    call("rgb.check").catch(() => ({ devices: [] })),
+    checked ?? call("rgb.check").catch(() => ({ devices: [] })),
     call("aura.status").catch(() => ({})),
     call("direct.status").catch(() => ({})),
     call("cam_direct.status").catch(() => ({})),
@@ -1954,7 +2008,7 @@ async function action(key) {
       if (p.cooling)
         dialog(
           "Charger aussi les courbes ?",
-          "<p>L’éditeur de simulation reprendra les courbes de ce profil. La régulation en cours est conservée.</p>",
+          "<p>Chroma chargera ces courbes dans l’éditeur. La régulation en cours est conservée jusqu’à une application explicite.</p>",
           "Charger",
           () => {
             S.cooling = clone(p.cooling);
@@ -2271,6 +2325,7 @@ function normalize(data) {
 }
 document.addEventListener("click", (e) => {
   pulse = performance.now();
+  if (animator == null) updateAnimation();
   const item = e.target.closest("[data-act],[data-zone],[data-device]");
   if (!item) return;
   if (item.dataset.act) {
@@ -2296,7 +2351,7 @@ window.visibility = (v) => {
     paintSetup();
   } else {
     checkSetup(wasHidden);
-    if (ready && !window.chromaSmoke && !window.benchmark && !liveBusy() && !settling()) {
+    if (ready && !mini && !window.chromaSmoke && !window.benchmark && !liveBusy() && !settling()) {
       if (towerAccess === "paused" && ["relay","direct"].includes(directSession.access)) towerAccess = "idle";
       if (Array.isArray(sample.razer_hid) && sample.razer_hid.join(",") !== razerHid)
         discoverRazer(sample.razer_hid).catch(() => {}).finally(paintSetup);
@@ -2304,8 +2359,7 @@ window.visibility = (v) => {
         if (ok && page === "diagnostic" && canScanRazer()) render();
       }).finally(paintSetup);
     }
-    drawMeters();
-    paint();
+    resumeDashboard();
   }
 };
 window.trayAction = (cmd) => {
@@ -2313,14 +2367,17 @@ window.trayAction = (cmd) => {
   window.trayStart = false;
   mini = cmd === "mini";
   window.visibility(true);
-  updateAnimation();
   document.body.classList.toggle("mini", mini);
   if (cmd === "profiles" || cmd === "sensors") go(cmd === "sensors" ? "monitor" : "profiles");
   else if (cmd === "toggle") action("toggle");
 };
 document.addEventListener("visibilitychange", () => {
+  updateAnimation();
   if (document.hidden) paintSetup();
-  else checkSetup();
+  else {
+    checkSetup();
+    resumeDashboard();
+  }
 });
 document.addEventListener("close", paintSetup, true);
 function smoke(report) {
@@ -2337,7 +2394,7 @@ window.addEventListener("unhandledrejection", (e) => {
 async function init() {
   main.innerHTML =
     '<div class="pad stack"><h2>RustCore Chroma</h2><p class="muted">Lecture des périphériques…</p></div>';
-  const [value, info] = await Promise.all([call("settings.get"), call("status"), refresh()]);
+  const [value, info] = await Promise.all([call("settings.get"), call("status", {skipProfile:true}), refresh()]);
   S = normalize(value);
   savedSettings = JSON.stringify(S);
   appVersion = info.version || "inconnue";
@@ -2379,29 +2436,46 @@ async function init() {
     discoverRazer(sample.razer_hid).catch(() => {}).finally(paintSetup);
   else readRazer().finally(paintSetup);
   setInterval(rules, 5000);
-  let previous = Date.now(), lastScan = previous;
-  setInterval(async () => {
-    const delta = Date.now() - previous;
-    previous = Date.now();
-    if (busy || liveBusy() || settling() || scanningRazer || dlg.open) return;
+  lastCheck = lastScan = Date.now();
+  setInterval(pollDevices, 20000);
+}
+
+let lastCheck = 0, lastScan = 0, scanningDevices = false, scanDeferred = false;
+async function pollDevices() {
+  if (scanningDevices || !ready || closing) return;
+  // Continue tracking devices while rules can send colours in the background.
+  if (!dashboardVisible() && !rulePermit) {
+    scanDeferred = true;
+    return;
+  }
+  if (busy || liveBusy() || settling() || scanningRazer || dlg.open) return;
+  const now = Date.now(), delta = now - lastCheck;
+  if (!scanDeferred && delta >= 0 && delta < 19000) return;
+  const resumed = scanDeferred;
+  scanningDevices = true;
+  try {
     const b = await call("rgb.check");
     let changed = JSON.stringify(status) !== JSON.stringify(b);
     status = b;
-    if (changed || delta > 42000 || Date.now() - lastScan >= 60000) {
+    if (resumed || changed || delta > 42000 || now - lastScan >= 60000) {
       const old = zones.slice();
       const oldRazer = JSON.stringify(inv.devices.filter(d => d.usb?.startsWith("1532:")));
       const before = JSON.stringify([inv.devices, inv.conflicts, inv.displays]);
-      await refresh();
+      await refresh(b);
       if (oldRazer !== JSON.stringify(inv.devices.filter(d => d.usb?.startsWith("1532:"))))
         await readRazer();
-      lastScan = Date.now();
+      lastScan = now;
       changed ||= before !== JSON.stringify([inv.devices, inv.conflicts, inv.displays]);
       if (changed && ["diagnostic", "home", "migration"].includes(page) &&
           !moving && !busy && !liveBusy() && !dlg.open) render();
       if (old.join() !== zones.join())
         notify("Périphériques actualisés. Vérifie la sélection avant application.");
     }
-  }, 20000);
+    lastCheck = now;
+    scanDeferred = false;
+  } finally {
+    scanningDevices = false;
+  }
 }
 init().catch((e) => {
   main.innerHTML = `<div class="pad stack"><h2>Chargement interrompu</h2><p>${esc(e.message)}</p></div>`;
@@ -2457,6 +2531,7 @@ function quickFixed(colors) {
     if (!sc.pausedLayers.includes(k) && sc.layers.some(l => l.zones.includes(k))) sc.pausedLayers.push(k);
   }
   paint();
+  updateAnimation();
   queueLive(current(keys), true);
 }
 const quickSwatches = (attr) => `<div class="swatches">${["#A900FF","#1D68FF","#00C2FF","#00DB75","#FFBB20","#FF5100","#FA2975","#FFFFFF","#000000"]

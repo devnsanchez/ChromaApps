@@ -169,7 +169,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chroma"
-version = "0.3.13"
+version = "0.3.16"
 dependencies = [
  "anyhow",
  "hidapi",
@@ -184,6 +184,7 @@ dependencies = [
  "tempfile",
  "tray-icon",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
  "winresource",

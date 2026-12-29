@@ -1,6 +1,30 @@
+fn embed_ui(out_dir: &std::path::Path) {
+    let read = |file: &str| {
+        println!("cargo:rerun-if-changed={file}");
+        std::fs::read_to_string(file).unwrap_or_else(|e| panic!("Lecture de {file} : {e}"))
+    };
+    let mut html = read("ui/index.html");
+    for (marker, file) in [
+        ("/*STYLE*/", "ui/style.css"),
+        ("/*COOLSTYLE*/", "ui/cooling.css"),
+        ("<!--LOGO-->", "assets/brand.svg"),
+        ("/*ICONS*/", "ui/icons.js"),
+        ("/*RIG*/", "ui/rig.js"),
+        ("/*COOL*/", "ui/cooling.js"),
+        ("/*MONITOR*/", "ui/monitor.js"),
+        ("/*APP*/", "ui/app.js"),
+    ] {
+        assert!(html.contains(marker), "Repère HTML absent : {marker}");
+        html = html.replace(marker, &read(file));
+    }
+    std::fs::write(out_dir.join("index.html"), html).expect("Intégration de l’interface");
+}
+
 fn main() {
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    embed_ui(&out_dir);
     println!("cargo:rerun-if-env-changed=CHROMA_AURA_TEMPLATE");
-    let dest = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("aura.msi");
+    let dest = out_dir.join("aura.msi");
     let bytes = match std::env::var_os("CHROMA_AURA_TEMPLATE") {
         Some(path) => {
             let path = std::path::PathBuf::from(path);

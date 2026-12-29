@@ -21,14 +21,14 @@ const ACTIONS: &[&str] = &[
     "front.set",
     "front.menu",
     "cooling.catalog",
+    "cooling.check",
+    "cooling.kraken_apply",
+    "cooling.kraken_full",
     "cooling.preview",
     "cooling.simulate",
     "cooling.validate",
     "cooling.preset",
     "cooling.kraken_plan",
-    "cooling.apply",
-    "cooling.restore",
-    "cooling.identify",
 ];
 fn dispatch(action: &str, mut req: Value) -> Result<Value> {
     if action == "list" {
@@ -50,7 +50,7 @@ fn mcp(req: &Value) -> Result<Value> {
             "name":format!("chroma_{}",action.replace('.',"_")),
             "description":format!("RustCore Chroma • {action}. Voir docs/cli.md pour les arguments. Les écritures physiques exigent confirm=true."),
             "inputSchema":{"type":"object","additionalProperties":true},
-            "annotations":{"readOnlyHint":!matches!(*action,"rgb.probe"|"kraken.probe"|"rgb.apply"|"rgb.test"|"display.set"|"front.set"|"front.menu"|"cooling.apply"|"cooling.restore"|"cooling.identify")}
+            "annotations":{"readOnlyHint":!matches!(*action,"rgb.probe"|"kraken.probe"|"rgb.apply"|"rgb.test"|"display.set"|"front.set"|"front.menu"|"cooling.kraken_apply"|"cooling.kraken_full")}
         })).collect::<Vec<_>>()})),
         "tools/call" => {
             let p = &req["params"];

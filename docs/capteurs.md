@@ -23,10 +23,12 @@ L’export CSV porte sur les 1 200 derniers relevés au maximum, toutes les troi
 | `gpu_temp`, `gpu_load`, `gpu_clock`, `gpu_power` | GPU NVIDIA d’indice 0. [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/pdf/NVML_API_Reference_Guide.pdf) du pilote Windows, chargée depuis System32. Degrés Celsius, pourcentage, MHz et watts. Aucun réglage du pilote. |
 | `gpu_memory_clock`, `gpu_memory_load` | Fréquence mémoire en MHz et activité du contrôleur en pourcentage. Cette activité ne donne pas la capacité VRAM occupée. |
 | `gpu_fan`, `gpu_fans` | Consigne en pourcentage et, si disponibles, cibles en tr/min par ventilateur. NVML ne garantit pas la vitesse mécanique réelle. Sur la RTX 3080 Ti de ce PC, deux cibles ont été lues. |
-| `cpu_temp`, ventilateurs du boîtier | Aucune source directe validée sur ce PC. `cpu_temp` reste indisponible. Aucune température ACPI générique n’est attribuée au CPU. |
+| `cpu_temp`, ventilateurs du boîtier | Relevés du service ASUS si autorisés. `cpu_rpm`, `cpu_opt_rpm`, `cha1_rpm`, `cha2_rpm`, `cha3_rpm`, `aio_rpm` correspondent aux sondes reconnues par nom. Une absence reste vide. |
 | `liquid_temp`, `pump_rpm`, `fan_rpm`, `firmware` | Kraken X2 uniquement. Température du liquide et retour de vitesse de la pompe et du groupe de ventilateurs raccordés au Kraken. La taille du radiateur ne se déduit pas de l’identifiant USB partagé. |
 
 ### Limites CPU et boîtier
+
+Chroma utilise les services ASUS AXSP et FanControlService sur la ROG STRIX B550-F GAMING. Depuis la version 0.3.16, le moteur demande les droits au lancement. Si Windows refuse leur accès, ouvre **Refroidissement → Réessayer l’accès avancé**. Les relevés de cette session ne sont pas accessibles à une CLI lancée séparément. La température CPU provient des sondes CPU reconnues, avec repli sur la température CPU du service de ventilation. Le pourcentage de charge et la température du liquide ne remplacent jamais une température CPU manquante.
 
 Lors des vérifications locales, [Win32_Fan](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-fan), CIM_Tachometer, [Win32_TemperatureProbe](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-temperatureprobe) et les compteurs thermiques Windows ne renvoyaient aucune instance. MSAcpi_ThermalZoneTemperature a signalé une fonction non prise en charge. La lecture des instances ASUSManagement était refusée. Les méthodes de politique de ventilation listées dans le schéma ne donnent pas de tr/min. ASUSHW expose des accès bas niveau que Chroma n’a pas invoqués. Aucun fournisseur WMI LibreHardwareMonitor ou OpenHardwareMonitor actif. Aucun logiciel lancé et aucun pilote ajouté pour l’essai.
 

@@ -6,6 +6,12 @@
     ["liquid_temp", "Liquide du Kraken", "°C", "Droplets"],
     ["pump_rpm", "Pompe du Kraken", "tr/min", "Gauge"],
     ["fan_rpm", "Ventilateurs du Kraken", "tr/min", "Fan"],
+    ["cha1_rpm", "Boîtier · CHA_FAN1", "tr/min", "Fan"],
+    ["cha2_rpm", "Boîtier · CHA_FAN2", "tr/min", "Fan"],
+    ["cha3_rpm", "Boîtier · CHA_FAN3", "tr/min", "Fan"],
+    ["cpu_rpm", "Ventilateur CPU", "tr/min", "Fan"],
+    ["cpu_opt_rpm", "Ventilateur CPU OPT", "tr/min", "Fan"],
+    ["aio_rpm", "Pompe · AIO_PUMP", "tr/min", "Gauge"],
     ["gpu_fan", "Consigne ventilateur GPU", "%", "Wind"],
     ["cpu_load", "Charge CPU", "%", "Microchip"],
     ["gpu_load", "Charge GPU", "%", "Activity"],
@@ -32,7 +38,11 @@
     selectedTime = null,
     lastStamp = 0,
     refreshedBattery;
-  const find = (id) => panel.querySelector("#rcm-" + id);
+  const nodes = new Map(), cells = new Map();
+  const find = (id) => nodes.get(id);
+  const setText = (node, text) => {
+    if (node.textContent !== text) node.textContent = text;
+  };
   const css = `
     .rcm{container-type:inline-size}
     .rcm .overview{display:grid;grid-template-columns:minmax(0,1fr) clamp(215px,24%,330px);gap:14px}
@@ -174,26 +184,41 @@
     const rows = all.filter((s) => s.timestamp >= end - minutes * 60000);
     return { rows, start: Math.min(rows[0]?.timestamp ?? end, end - 15000), end };
   }
-  function series(rows, k, x, y) {
+  function series(rows, k, xs, y) {
     let d = "",
       prior = null;
-    for (const s of rows) {
-      const v = s[k];
+    for (let i = 0; i < rows.length; i++) {
+      const s = rows[i], v = s[k];
       if (!finite(v)) {
         prior = null;
         continue;
       }
       const connected = prior !== null && s.timestamp - prior <= 10000;
-      d += `${connected ? "L" : "M"}${x(s.timestamp).toFixed(2)} ${y(v).toFixed(2)}${connected ? "" : "l0 0"}`;
+      d += `${connected ? "L" : "M"}${xs[i]} ${y(v).toFixed(2)}${connected ? "" : "l0 0"}`;
       prior = s.timestamp;
     }
     return d;
   }
-  function cursor(api) {
+  function bounds(rows, k) {
+    let low = Infinity, high = -Infinity;
+    for (const row of rows) {
+      const v = row[k];
+      if (!finite(v)) continue;
+      if (v < low) low = v;
+      if (v > high) high = v;
+    }
+    return { low, high, available: low <= high };
+  }
+  function trend(rows, k, xs) {
+    const { low, high, available } = bounds(rows, k);
+    if (!available) return "";
+    return series(rows, k, xs, (v) => high === low ? 14 : 25 - (22 * (v - low)) / (high - low));
+  }
+  function cursor(data) {
     const chart = find("chart");
     chart.querySelectorAll(".probe,.cursor").forEach((el) => el.remove());
-    if (!finite(selectedTime)) return;
-    const { rows, start, end } = chartData(api);
+    if (!finite(selectedTime) || !data) return;
+    const { rows, start, end } = data;
     if (!rows.length) return;
     const row = rows.reduce((best, s) =>
       Math.abs(s.timestamp - selectedTime) < Math.abs(best.timestamp - selectedTime) ? s : best,
@@ -204,53 +229,52 @@
       `<span class="cursor" style="left:${pct}%"></span><span class="probe" style="left:${Math.min(78, Math.max(22, pct))}%">${time.format(row.timestamp)} · ${fmt(row[key], byKey.get(key)[2])}</span>`,
     );
   }
-  function drawChart(api) {
-    const { rows, start, end } = chartData(api),
+  function drawChart(api, data) {
+    const { rows, start, end } = data,
       chart = find("chart"),
       [, name, unit] = byKey.get(key);
-    const values = rows.map((s) => s[key]).filter(finite),
+    const { low, high, available } = bounds(rows, key),
       flag = limit(key, api);
-    const low = Math.min(...values),
-      high = Math.max(...values);
     find("current").textContent = fmt(api.sample()?.[key], unit);
-    find("bounds").textContent = values.length
+    find("bounds").textContent = available
       ? `Min. ${fmt(low, unit)}   ·   Max. ${fmt(high, unit)}`
       : "";
-    const norm = values.length ? [low, high] : [0, 1];
-    if (flag && values.length) norm.push(flag.value);
+    const norm = available ? [low, high] : [0, 1];
+    if (flag && available) norm.push(flag.value);
     const min = Math.min(...norm),
       max = Math.max(...norm);
     const interval = Math.max(1, Math.ceil((max - min) / 4));
     const base = Math.max(0, Math.floor(min - interval / 2));
     const top = Math.max(base + 4 * interval, Math.ceil(max + interval * 0.5));
-    const x = (t) => ((t - start) / (end - start)) * 1000,
+    const xs = rows.map((s) => (((s.timestamp - start) / (end - start)) * 1000).toFixed(2)),
       y = (v) => (160 * (top - v)) / (top - base);
-    const d = series(rows, key, x, y),
+    const d = series(rows, key, xs, y),
       last = rows.at(-1);
     const horizontal = [0, 40, 80, 120, 160],
       ticks = [0, 0.25, 0.5, 0.75, 1];
     chart.innerHTML = `<svg viewBox="0 0 1000 160" preserveAspectRatio="none" aria-hidden="true">
       <path d="${horizontal.map((n) => `M0 ${n}h1000`).join("")} ${ticks.map((n) => `M${1000 * n} 0v160`).join("")}" fill="none" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
-      ${flag && values.length ? `<path d="M0 ${y(flag.value)}H1000" stroke="var(--amber)" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>` : ""}
+      ${flag && available ? `<path d="M0 ${y(flag.value)}H1000" stroke="var(--amber)" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>` : ""}
       <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
       </svg>
-      ${values.length ? horizontal.map((n) => `<span class="tick" style="top:${n / 1.6}%">${fmt(top - ((top - base) * n) / 160)}</span>`).join("") : ""}
+      ${available ? horizontal.map((n) => `<span class="tick" style="top:${n / 1.6}%">${fmt(top - ((top - base) * n) / 160)}</span>`).join("") : ""}
       ${rows.length > 1 ? ticks.map((n, i) => `<span class="stamp ${i % 2 ? "middle" : ""}" style="left:${n * 100}%;${n === 1 ? "transform:translateX(-100%)" : n === 0 ? "transform:none" : ""}">${time.format(start + (end - start) * n)}</span>`).join("") : ""}
       ${finite(last?.[key]) ? `<span style="position:absolute;right:-4px;top:calc(${y(last[key]) / 1.6}% - 4px);border-radius:50%;width:8px;height:8px;background:var(--accent);box-shadow:0 0 0 5px var(--soft)"></span>` : ""}
-      ${!values.length ? '<div class="empty"><p></p></div>' : ""}`;
-    if (!values.length)
+      ${!available ? '<div class="empty"><p></p></div>' : ""}`;
+    if (!available)
       chart.querySelector("p").textContent =
         api.sample()?.reasons?.[key] || "En attente du premier relevé.";
     chart.setAttribute(
       "aria-label",
       `${name}, ${fmt(last?.[key], unit)}. ${find("bounds").textContent}. Utiliser les flèches pour parcourir les mesures.`,
     );
-    cursor(api);
+    if (finite(selectedTime)) cursor(data);
   }
   function update(api) {
     if (!panel?.isConnected) return;
     const sample = api.sample() || {},
-      { rows, start, end } = chartData(api);
+      data = chartData(api),
+      { rows, start, end } = data;
     const age = finite(sample.timestamp)
       ? Math.max(0, Math.round((Date.now() - sample.timestamp) / 1000))
       : null;
@@ -261,21 +285,25 @@
     find("when").classList.toggle("warn", age >= 10);
     find("export").disabled = !rows.length;
     find("metric").value = key;
-    drawChart(api);
+    drawChart(api, data);
     const razer = refreshedBattery || api.razer() || {},
       level = razer.battery;
     const valid = finite(level) && level >= 0 && level <= 100;
-    find("battery").textContent = valid ? fmt(level, "%") : "—";
-    find("charge").textContent = valid
+    setText(find("battery"), valid ? fmt(level, "%") : "—");
+    setText(find("charge"), valid
       ? razer.charging
         ? "En charge"
         : "Dernier niveau connu"
-      : "Niveau indisponible en USB";
-    find("segments").innerHTML = Array.from(
-      { length: 16 },
-      (_, i) =>
-        `<i><b style="width:${valid ? Math.max(0, Math.min(100, 16 * level - i * 100)) : 0}%;${valid && level <= 15 ? "background:var(--amber)" : ""}"></b></i>`,
-    ).join("");
+      : "Niveau indisponible en USB");
+    const segments = find("segments"), charge = String(valid ? level : "");
+    if (segments.dataset.charge !== charge) {
+      segments.dataset.charge = charge;
+      segments.innerHTML = Array.from(
+        { length: 16 },
+        (_, i) =>
+          `<i><b style="width:${valid ? Math.max(0, Math.min(100, 16 * level - i * 100)) : 0}%;${valid && level <= 15 ? "background:var(--amber)" : ""}"></b></i>`,
+      ).join("");
+    }
     const enabled = metrics.filter(([k]) => limit(k, api)).length;
     find("alertStatus").textContent = breaches.size
       ? `${breaches.size} en cours`
@@ -303,35 +331,30 @@
           .join("   /   ")
       : "";
     find("gpuTargets").hidden = !fanTargets.length;
+    // All mini charts share timestamps. Keep one position for every row, even
+    // when an individual sensor is unavailable and its path needs a break.
+    const xs = rows.map((s) => (((s.timestamp - start) * 140) / (end - start)).toFixed(2));
     for (const [k, name, unit] of metrics) {
-      const row = find(k),
+      const { row, choose, now, min, max, alarm, label, path } = cells.get(k),
         stat = stats.get(k),
         rule = limit(k, api);
       row.classList.toggle("on", key === k);
-      row.querySelector("[data-choose]").setAttribute("aria-pressed", String(key === k));
-      row.querySelector("[data-now]").textContent = fmt(sample[k], unit);
-      row.querySelector("[data-now]").classList.toggle("warn", breaches.has(k));
-      row.title = finite(sample[k]) ? "" : sample.reasons?.[k] || "Aucune mesure disponible.";
-      row.querySelector("[data-min]").textContent = fmt(stat?.min);
-      row.querySelector("[data-max]").textContent = fmt(stat?.max);
-      const button = row.querySelector("[data-alarm]");
-      button.classList.toggle("active", !!rule);
-      button.querySelector("span").textContent = rule
+      if (choose.getAttribute("aria-pressed") !== String(key === k))
+        choose.setAttribute("aria-pressed", String(key === k));
+      setText(now, fmt(sample[k], unit));
+      now.classList.toggle("warn", breaches.has(k));
+      const reason = finite(sample[k]) ? "" : sample.reasons?.[k] || "Aucune mesure disponible.";
+      if (row.title !== reason) row.title = reason;
+      setText(min, fmt(stat?.min));
+      setText(max, fmt(stat?.max));
+      alarm.classList.toggle("active", !!rule);
+      setText(label, rule
         ? `${rule.direction === "low" ? "≤" : "≥"} ${fmt(rule.value)}`
-        : "";
-      button.title = `Alerte · ${name}${rule ? " " + fmt(rule.value, unit) : ""}`;
-      const vals = rows.map((s) => s[k]).filter(finite);
-      const max = Math.max(...vals),
-        min = Math.min(...vals);
-      const d = vals.length
-        ? series(
-            rows,
-            k,
-            (t) => ((t - start) * 140) / (end - start),
-            (v) => (max === min ? 14 : 25 - (22 * (v - min)) / (max - min)),
-          )
-        : "";
-      row.querySelector(".trend path").setAttribute("d", d);
+        : "");
+      const title = `Alerte · ${name}${rule ? " " + fmt(rule.value, unit) : ""}`;
+      if (alarm.title !== title) alarm.title = title;
+      const d = trend(rows, k, xs);
+      if (path.getAttribute("d") !== d) path.setAttribute("d", d);
     }
   }
   async function exportCsv(api) {
@@ -401,6 +424,17 @@
       <dialog id="rcm-dialog" aria-label="Configurer une alerte"></dialog>
     </div>`;
     panel = container.querySelector(".rcm");
+    nodes.clear();
+    cells.clear();
+    for (const node of panel.querySelectorAll('[id^="rcm-"]')) nodes.set(node.id.slice(4), node);
+    for (const [k] of metrics) {
+      const row = find(k), alarm = row.querySelector("[data-alarm]");
+      cells.set(k, {
+        row, alarm, label: alarm.querySelector("span"), choose: row.querySelector("[data-choose]"),
+        now: row.querySelector("[data-now]"), min: row.querySelector("[data-min]"),
+        max: row.querySelector("[data-max]"), path: row.querySelector(".trend path"),
+      });
+    }
     const choose = (k) => {
       key = k;
       selectedTime = null;
@@ -446,18 +480,19 @@
     const chart = find("chart");
     chart.onpointermove = (e) => {
       const rect = chart.getBoundingClientRect(),
-        { start, end } = chartData(api);
+        data = chartData(api),
+        { start, end } = data;
       selectedTime = start + Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * (end - start);
-      cursor(api);
+      cursor(data);
     };
     chart.onpointerleave = chart.onblur = () => {
       selectedTime = null;
-      cursor(api);
+      cursor();
     };
     chart.onkeydown = (e) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End", "Escape"].includes(e.key)) return;
       e.preventDefault();
-      const { rows } = chartData(api);
+      const data = chartData(api), { rows } = data;
       if (!rows.length) return;
       const i =
         selectedTime === null ? rows.length - 1 : rows.findLastIndex((s) => s.timestamp <= selectedTime);
@@ -471,14 +506,15 @@
                   ? rows.length - 1
                   : Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowRight" ? 1 : -1)))
             ].timestamp;
-      cursor(api);
+      cursor(data);
     };
     update(api);
   };
-  window.monitorTick = (sample, api) => {
+  window.refreshMonitor = update;
+  window.monitorTick = (sample, api, visible = true) => {
     if (!sample) return;
     remember(sample);
     alertTick(sample, api);
-    if (!document.hidden && panel?.isConnected) update(api);
+    if (visible && !document.hidden) update(api);
   };
 })();

@@ -123,7 +123,7 @@ struct FanSpeed {
 type UtilQuery = unsafe extern "C" fn(Device, *mut Utilization) -> i32;
 type FanQuery = unsafe extern "C" fn(Device, *mut FanSpeed) -> i32;
 
-fn nvml() -> Option<&'static Library> {
+pub(crate) fn nvml() -> Option<&'static Library> {
     static NVML: OnceLock<Option<Library>> = OnceLock::new();
     NVML.get_or_init(|| unsafe {
         let lib = Library::load_with_flags("nvml.dll", LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
@@ -134,7 +134,13 @@ fn nvml() -> Option<&'static Library> {
     })
     .as_ref()
 }
-fn gpu(out: &mut Value) -> Option<()> {
+
+pub(crate) enum GpuRead {
+    Full,
+    Temperature,
+}
+
+pub(crate) fn gpu(out: &mut Value, read: GpuRead) -> Option<()> {
     let lib = nvml()?;
     let mut dev = null_mut();
     // SAFETY: all symbols are matched to their NVML prototypes above. Query
@@ -157,6 +163,9 @@ fn gpu(out: &mut Value) -> Option<()> {
             (lib.get::<Indexed>(symbol).ok()?(dev, index, &mut n) == 0).then_some(n)
         };
         out["gpu_temp"] = json!(indexed(b"nvmlDeviceGetTemperature\0", 0));
+        if matches!(read, GpuRead::Temperature) {
+            return Some(());
+        }
         out["gpu_clock"] = json!(indexed(b"nvmlDeviceGetClockInfo\0", 0));
         out["gpu_memory_clock"] = json!(indexed(b"nvmlDeviceGetClockInfo\0", 2));
         out["gpu_power"] = json!(scalar(b"nvmlDeviceGetPowerUsage\0").map(|mw| mw as f64 / 1000.));
@@ -182,7 +191,7 @@ fn gpu(out: &mut Value) -> Option<()> {
 }
 
 const HID_GUID: GUID = GUID::from_u128(0x4d1e55b2_f16f_11cf_88cb_001111000030);
-fn kraken_path() -> Result<Vec<u16>> {
+pub(crate) fn kraken_path() -> Result<Vec<u16>> {
     let instance = crate::inventory::kraken_instance()?;
     let mut len = 0;
     let flags = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
@@ -607,7 +616,7 @@ fn read_status(path: &[u16]) -> Result<Value> {
     bail!("Aucune trame d’état Kraken 04 reconnue.")
 }
 
-fn decode_kraken(report: &[u8]) -> Result<Value> {
+pub(crate) fn decode_kraken(report: &[u8]) -> Result<Value> {
     // Windows prepends a zero report ID for unnumbered HID input.
     let data = match report {
         [0, rest @ ..] if (15..=64).contains(&rest.len()) => rest,
@@ -638,11 +647,18 @@ fn decode_kraken(report: &[u8]) -> Result<Value> {
         "fan_rpm":fan,"pump_rpm":pump,"firmware":firmware}))
 }
 
+pub(crate) fn liquid_for_control() -> Value {
+    kraken()
+        .map(|sample| sample["liquid_temp"].clone())
+        .unwrap_or_default()
+}
+
 pub fn sample() -> Value {
-    let mut out = json!({"cpu_temp":null,"cpu_load":cpu_load(),"cpu_clock":cpu_clock(),
-        "reasons":{"cpu_temp":"Aucune sonde CPU directe disponible via les interfaces Windows utilisées."}});
+    let mut out =
+        json!({"cpu_temp":null,"cpu_load":cpu_load(),"cpu_clock":cpu_clock(),"reasons":{}});
+    crate::cooling::board_sample(&mut out);
     memory(&mut out);
-    let gpu_reason = if gpu(&mut out).is_some() {
+    let gpu_reason = if gpu(&mut out, GpuRead::Full).is_some() {
         "Donnée indisponible sur ce pilote NVIDIA."
     } else {
         "NVML ou GPU NVIDIA indisponible."

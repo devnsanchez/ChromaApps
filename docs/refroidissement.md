@@ -8,13 +8,13 @@ Les modèles Silencieux, Équilibré et Performance sont des propositions Chroma
 
 « Maximum CPU / GPU » donne deux courbes. Sélectionne l’onglet de la sonde à modifier. Les pointillés représentent l’autre sonde. La plus forte demande de ventilation l’emporte, quelle que soit la sonde la plus chaude. Le moteur affiche les deux demandes et l’origine de la priorité. Les filtres appliquent un lissage exponentiel, une bande d’hystérésis en points de pourcentage et deux temporisations indépendantes. Les protections passent avant ces calculs.
 
-**Enregistrer les réglages** conserve les brouillons de cette page localement. Fais-le avant de changer de page. Les courbes et le câblage déclarés se trouvent dans la section `cooling` des réglages. Le simulateur, ses incidents et ses mesures artificielles ne sont pas sauvegardés. Changer de scène lumineuse, fermer l’application et charger un profil ne déclenchent aucune écriture de refroidissement.
+En mode **Mesures du PC**, modifier un préréglage, la sonde, la vitesse fixe, un point ou un filtre déclenche immédiatement une commande. Pendant le déplacement d’un curseur, Chroma regroupe les valeurs intermédiaires et envoie la dernière valeur demandée. La sauvegarde locale est automatique et indépendante de la réussite de la commande. Les libellés et les informations de câblage sont enregistrés sans agir sur les moteurs. Le simulateur utilise une copie temporaire. Ouvrir un canal ou charger un profil ne change aucune vitesse.
 
 ## Reprendre une configuration existante
 
 Sur les canaux Kraken, « Comparer avec CAM » apparaît si l’inventaire retrouve dans le journal une courbe historique monotone sur la grille attendue de 20 à 100 °C par pas de 5 °C. Vérifie la date et les colonnes avant de charger cette proposition. Il s’agit d’une ancienne demande transmise au logiciel. Sa présence ne confirme ni la courbe actuelle, ni sa prise en compte par le matériel.
 
-La proposition conserve les points de 20 à 45 °C dans les limites de l’éditeur et impose 100 % à partir de 50 °C. Les filtres logiciels sont remis à zéro. Le délai historique de CAM reste visible. Une seconde importation ne crée aucun doublon. « Annuler l’import » rétablit le brouillon précédent pendant cette visite de la page. Pour conserver ce retour, enregistre les réglages. Aucun fichier CAM n’est modifié.
+La proposition conserve les points de 20 à 45 °C dans les limites de l’éditeur et impose 100 % à partir de 50 °C. Les filtres logiciels sont remis à zéro. Le délai historique de CAM reste visible. En mode réel, « Appliquer au Kraken » envoie les deux courbes. « Annuler l’import » renvoie le réglage précédent de l’éditeur. Aucun fichier CAM n’est modifié.
 
 Dans « Identifier ce ventilateur », indique le nom du groupe, le raccordement du moteur, le type PWM ou DC confirmé, le retour tachymétrique, le câblage des LED et le nombre connu de LED. Vérifie particulièrement un répartiteur avec un seul retour de vitesse et les groupes qui reproduisent le même signal. L’identification par hausse temporaire est indisponible tant que canal, commande antérieure et repli autonome ne sont pas prouvés.
 
@@ -32,7 +32,24 @@ Dans **Simulateur**, fais varier les trois températures ou choisis un incident.
 | Pompe Kraken sous 400 tr/min ou groupe de ventilation sous 100 tr/min | Signalement et suspension de l’estimation sur les canaux concernés |
 | Perte USB, commande refusée, arrêt brutal simulé | Maintien du propriétaire actuel sans prise de contrôle par Chroma |
 
-**Conserve les outils actuels.** Le contrôle physique reste bloqué. Il manque la restauration vérifiée de la paire de courbes du Kraken, la preuve de réattribution à Q-Fan sur les sorties ASUS et la reprise autonome du GPU après arrêt brutal. Chroma n’a donc aucun état de commande à restituer. Conserve les profils d’origine de CAM, du constructeur de la carte graphique et du BIOS. Une future autorisation devra viser un canal identifié, avec limites vérifiées, reprise démontrée même après arrêt brutal et accord séparé pour le premier essai. La fermeture normale de l’interface ne suffit pas à prouver cette reprise.
+## Régler les vitesses en direct
+
+1. Au lancement normal, si un contrôleur ASUS ou NVIDIA compatible est détecté, le moteur local demande à Windows les droits nécessaires. L’éditeur garde ses droits ordinaires. Aucun pilote ni service n’est installé ou arrêté. L’autorisation seule ne change aucune consigne. Après un refus, **Réessayer l’accès avancé** permet de redemander les droits.
+2. Dans **Mesures du PC**, vérifie l’état du canal avant de le modifier. La ligne « Consigne Chroma » donne la consigne ASUS ou NVIDIA après application des limites. Une variation des tr/min peut prendre plusieurs secondes. Une courbe modifiée loin de la température actuelle peut donner la même consigne. **Renvoyer le réglage** permet de reprendre une courbe sauvegardée sans devoir la modifier.
+3. **Rendre le contrôle** restitue le canal choisi. **Terminer la session** arrête le moteur logiciel et demande la restitution de toutes ses commandes. Les courbes embarquées du Kraken sont indépendantes de cette session.
+4. Si le PC perd une sonde requise ou qu’un logiciel tiers reprend un canal, vérifie les alertes dans la page et la régulation dans l’outil du constructeur. Une erreur de restitution nécessite de contrôler les ventilateurs avant de remettre le PC en charge.
+
+Le processus de surveillance reçoit les demandes par deux tubes anonymes privés. Il recalcule les consignes sur les mesures natives à chaque relevé, y compris si la fenêtre est réduite. Les valeurs du simulateur ne sont jamais transmises. Si l’application se ferme ou si le moteur ne reçoit plus de demande pendant dix secondes, il tente la restitution. Une panne du processus de surveillance lui-même, un blocage du pilote ou une perte de communication peuvent empêcher cette opération. Aucun pilotage logiciel ne redémarre automatiquement.
+
+### ROG STRIX B550-F GAMING
+
+Chroma interroge les interfaces COM des services ASUS déjà actifs. L’identifiant, le nom du canal et la courbe de départ à quatre points doivent correspondre à la carte reconnue. Le service doit exposer le mode courbe avec une source CPU, une copie lisible et la méthode temporaire `ApplyFanCurveButNotSave`. Les prises CPU_FAN et CPU_OPT partagent leur commande. Les tr/min peuvent être distincts. Aucune valeur n’est inventée pour une prise libre.
+
+Le moteur exige une température CPU valide, même en mode fixe. Le minimum appliqué est le maximum entre la limite du service et 60 %. La courbe ASUS monte à 100 % à 70 °C sur le CPU. AIO_PUMP reste limité à 100 %. Chroma compare la courbe relue après chaque modification et avant restitution. Si elle a changé ailleurs, il évite d’écraser la nouvelle configuration. La vérification COM porte sur la courbe du service, sans garantie de rotation mécanique.
+
+### NVIDIA
+
+Sur une seule carte NVIDIA compatible, Chroma pilote ensemble les ventilateurs initialement en mode automatique. Le minimum est de 40 % ou le minimum du pilote si celui-ci est supérieur. À partir de 60 °C sur le GPU, la protection augmente ce plancher de trois points par degré et atteint 100 % à 80 °C. Le moteur relit la politique et la consigne de chaque ventilateur. Il demande la reprise du mode automatique en fin de session et en cas d’échec partiel. Les cibles en tr/min ne constituent pas une mesure de la rotation. [Commandes NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html) et [lectures NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html)
 
 ## Le Kraken peut-il refroidir le PC sans CAM ?
 
@@ -42,7 +59,7 @@ NZXT confirme le contrôle intégré des ventilateurs sur la famille X2. Le guid
 
 Le relevé [des profils et du journal de CAM](../evidence/inventory.json) indique Performance sur Liquide pour les deux canaux. Le journal fournit notamment des valeurs de 50 % pour la ventilation et de 70 % pour la pompe à 35 °C, puis 80 % et 90 % à 50 °C. La proposition Chroma impose 100 % aux deux canaux à partir de 50 °C. Ces différences sont intentionnelles. Les champs du mode fixe, les demandes consignées dans le journal et les tr/min mesurés sont trois informations distinctes. Le [relevé de capteurs initial](../evidence/sensors.json) n’a fourni ni la version ni les vitesses du Kraken pendant que l’accès CAM était réservé.
 
-Le rapport spontané permet de suivre liquide et tr/min. Le pilote liquidctl en extrait aussi la version. Les sources consultées ne documentent ni une relecture des courbes actives après chaque changement, ni un mécanisme qui valide les deux tables en une seule opération. L’initialisation de référence peut réécrire les deux tables. Le module thermique de Chroma ne lance aucune initialisation et ne possède aucun accès HID. Le retour de pompe peut également être raccordé à la carte mère et doit alors être signalé comme doublon. [Rapport passif du pilote Linux](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nzxt-kraken2.c) et [initialisation et capteurs de Kraken2](https://github.com/liquidctl/liquidctl/blob/main/liquidctl/driver/kraken2.py#L109-L140)
+Le rapport spontané permet de suivre liquide et tr/min. Le pilote liquidctl en extrait aussi la version. Les sources consultées ne documentent ni une relecture des courbes actives après chaque changement, ni un mécanisme qui valide les deux tables en une seule opération. L’initialisation de référence peut réécrire les deux tables. Le simulateur ne lance aucune initialisation. Seule la commande de programmation confirmée ouvre le Kraken en écriture pour ses moteurs. Le retour de pompe peut également être raccordé à la carte mère et doit alors être signalé comme doublon. [Rapport passif du pilote Linux](https://github.com/torvalds/linux/blob/master/drivers/hwmon/nzxt-kraken2.c) et [initialisation et capteurs de Kraken2](https://github.com/liquidctl/liquidctl/blob/main/liquidctl/driver/kraken2.py#L109-L140)
 
 ### Ce que vérifie la simulation
 
@@ -52,9 +69,15 @@ Le rapport spontané permet de suivre liquide et tr/min. Le pilote liquidctl en 
 4. Le moteur examine les 73 points de coupure, du départ jusqu’au dernier rapport compris. Il teste la restitution de l’état initial en parcourant les changements à l’envers. Il évalue aussi les 72 erreurs où le dernier rapport a pu être accepté malgré une réponse manquante. Cette restitution simulée exige une liaison rétablie et un programme vivant.
 5. Si le processus s’arrête brutalement ou si la connexion reste coupée, le simulateur n’exécute aucun retour logiciel. L’état interne peut rester hybride. Une simulation réussie certifie les calculs sous les hypothèses indiquées. Elle ne prouve aucune capacité de secours du firmware réel.
 
-### Conditions avant un transfert de responsabilité
+### Programmer le Kraken X2
 
-Il reste à confirmer l’identité exacte du périphérique, la version du firmware, le câblage, les limites constructeur, la fraîcheur des deux retours et de la sonde, ainsi que l’absence d’un autre gestionnaire. Il faut ensuite établir la paire initiale réelle ou une procédure de récupération vérifiée et démontrer sur banc le comportement du contrôleur en cas d’interruption USB, de perte du processus, de reprise et de remise sous tension. La validation doit couvrir les transferts partiels et le retour du refroidissement autonome sans dépendre de la fermeture normale de Windows. Un ancien profil CAM ou une case de confirmation ne remplace aucune de ces preuves.
+Dans **Mesures du PC**, modifier la pompe ou le radiateur programme les deux canaux ensemble. Les deux courbes doivent utiliser la sonde Liquide et les quatre filtres à zéro. L’éditeur affiche le profil de l’autre canal avant toute modification. Un canal sans profil reçoit le modèle Équilibré. Le mode fixe remplit une table qui passe également à 100 % dès 50 °C. Pour préparer des essais sans transfert, utilise **Simulateur**.
+
+Le transfert réel est limité au firmware 6.2 et à un seul périphérique compatible ouvert en exclusivité. CAMService seul peut rester actif si son identité reste stable. Les logiciels concurrents bloquent l’envoi. Les courbes personnalisées exigent un liquide de 15 à moins de 40 °C, une pompe de 1 000 à 3 500 tr/min et un radiateur de 250 à 3 500 tr/min. Ce sont des conditions d’essai prudentes propres à Chroma.
+
+L’éditeur envoie directement les 72 rapports de la paire souhaitée et demande des mesures fraîches avant et après le transfert. La commande séparée de la CLI conserve sa première passe à 100 %. Si le transfert est interrompu, Chroma essaie de transmettre une paire complète à 100 % sur la même liaison encore valide. Le bouton **Secours à 100 %** demande directement cette paire après confirmation, y compris si la température est trop haute pour une réduction. Les deux opérations remplacent les réglages précédents.
+
+**La restitution des courbes d’origine est impossible dans Chroma.** L’USB peut être interrompu au milieu d’une table et les mesures de vitesse ne prouvent pas la courbe mémorisée. Conserve une configuration CAM connue pour la réappliquer dans CAM. La fin de la session ASUS et NVIDIA n’annule pas ce transfert.
 
 ## Commandes JSON
 
@@ -75,13 +98,15 @@ $essai | ConvertTo-Json -Depth 10 | .\chroma-cli.exe cooling.simulate -
 
 | Action | Données |
 |---|---|
-| `cooling.catalog` | Canaux théoriques, limites d’édition, raisons de verrouillage. Croiser cette liste avec l’inventaire réel. |
+| `cooling.catalog` | Canaux théoriques, modes de commande et limites d’édition. Croiser cette liste avec l’inventaire réel. |
 | `cooling.preset` | `channel`, éventuellement `preset` parmi `quiet`, `balanced`, `performance` et `source` parmi `liquid`, `cpu`, `gpu`, `max`. |
 | `cooling.validate` | Objet `profile`. Le moteur refuse les valeurs hors plage, un axe de température invalide, une courbe décroissante ou des champs inconnus. |
 | `cooling.preview` | `profile` et `sample` avec `age_ms` et températures en °C. Pour le Kraken, inclure `liquid_temp`, `pump_rpm` et, pour son groupe de ventilation, `fan_rpm`. Renvoyer le `state` reçu et les `seconds` écoulées au prochain calcul, uniquement pour une courbe inchangée. |
 | `cooling.simulate` | Même format. Ajouter éventuellement `fault` parmi `missing`, `stale`, `usb`, `low_rpm`, `write`, `hot`, `crash`. |
 | `cooling.kraken_plan` | Un profil `fan` sur `kraken_fan` et un profil `pump` sur `kraken_pump`. Paramètres optionnels de simulation ci-dessous. |
-| `cooling.apply`, `cooling.identify`, `cooling.restore` | Refus explicite avec motif pour le `channel`. Aucun argument de confirmation n’autorise une écriture. |
+| `cooling.check` | Capacités disponibles avec les droits du processus, sans changement. La réussite d’une écriture reste à vérifier. |
+| `cooling.kraken_apply` | `fan`, `pump` et `confirm: true`. Remplace les deux tables après contrôle des mesures. |
+| `cooling.kraken_full` | `confirm: true`. Remplace les deux tables par le secours à 100 %. |
 
 ### Simuler une coupure au milieu du transfert
 

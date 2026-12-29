@@ -48,12 +48,22 @@ pub(super) fn interfaces() -> Result<Vec<u16>> {
 }
 
 fn product(path: &[u16]) -> Option<u16> {
-    let id = String::from_utf16_lossy(path).to_ascii_lowercase();
-    let part = id
-        .strip_prefix(r"\\?\hid#vid_1532&pid_")?
-        .split(['&', '#'])
-        .next()?;
-    (part.len() == 4).then(|| u16::from_str_radix(part, 16).ok())?
+    // Only the ASCII vendor prefix and four PID digits are relevant. Leave
+    // the (potentially long) instance-specific UTF-16 suffix untouched.
+    const PREFIX: &[u8] = br"\\?\hid#vid_1532&pid_";
+    let (head, rest) = path.split_first_chunk::<{ PREFIX.len() + 4 }>()?;
+    if let Some(&next) = rest.first()
+        && next != u16::from(b'&')
+        && next != u16::from(b'#')
+    {
+        return None;
+    }
+    let ascii = head.map(|unit| u8::try_from(unit).unwrap_or(0));
+    let (prefix, pid) = ascii.split_at(PREFIX.len());
+    if !prefix.eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    u16::from_str_radix(std::str::from_utf8(pid).ok()?, 16).ok()
 }
 
 // Preserve interface multiplicity to detect composite arrivals and duplicates.
@@ -190,6 +200,11 @@ fn only_physical_razer_hid_paths() {
     let pid = |s: &str| product(&s.encode_utf16().collect::<Vec<_>>());
     assert_eq!(pid(r"\\?\HID#VID_1532&PID_02A6&MI_02#x"), Some(0x02a6));
     assert_eq!(pid(r"\\?\hid#vid_1532&pid_007e#x"), Some(0x007e));
+    assert_eq!(pid(r"\\?\Hid#Vid_1532&Pid_aBcD"), Some(0xabcd));
+    assert_eq!(pid(r"\\?\hid#vid_1532&pid_007#x"), None);
+    // UTF-16 code units whose low bytes match 'e' and '#' must not be truncated.
+    assert_eq!(pid("\\\\?\\hid#vid_1532&pid_007\u{165}#x"), None);
+    assert_eq!(pid("\\\\?\\hid#vid_1532&pid_007e\u{123}x"), None);
     assert_eq!(pid(r"\\?\hid#vid_1532&pid_007e0#x"), None);
     assert_eq!(pid(r"\\?\hid#vid_0b05&pid_007d#x"), None);
     assert_eq!(pid(r"\\?\virtual#vid_1532&pid_007d#x"), None);

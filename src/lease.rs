@@ -137,7 +137,7 @@ impl Target {
     }
 }
 
-fn cam_clear(names: &std::collections::BTreeSet<String>) -> bool {
+pub(crate) fn cam_clear(names: &std::collections::BTreeSet<String>) -> bool {
     !names.is_empty()
         && !names.iter().any(|name| {
             let name = name.to_ascii_lowercase();
@@ -179,7 +179,7 @@ fn cam_image_matches(image: &str, config: bool) -> bool {
     }
 }
 
-fn owned(h: HANDLE) -> Result<OwnedHandle> {
+pub(crate) fn owned(h: HANDLE) -> Result<OwnedHandle> {
     if h.is_null() || h == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error().into());
     }
@@ -430,7 +430,7 @@ fn exit_status(target: Target, code: i32) -> Value {
     )
 }
 
-struct Session {
+pub(crate) struct Session {
     target: Target,
     access: Access,
     // Anonymous manual-reset events. The helper duplicates only these handles
@@ -546,7 +546,7 @@ impl Session {
         result["remaining_seconds"] = json!(LIMIT.saturating_sub(elapsed).as_secs());
         result
     }
-    fn elevated(exe: &std::path::Path, arguments: &str) -> Result<OwnedHandle> {
+    pub(crate) fn elevated(exe: &std::path::Path, arguments: &str) -> Result<OwnedHandle> {
         let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
         let params: Vec<u16> = arguments.encode_utf16().chain([0]).collect();
         let mut info = SHELLEXECUTEINFOW {
@@ -901,7 +901,7 @@ fn watch_step(
     (event != WAIT_TIMEOUT).then_some(STOP_FAILED)
 }
 
-fn duplicate(parent: &OwnedHandle, id: usize, access: u32) -> Result<OwnedHandle> {
+pub(crate) fn duplicate(parent: &OwnedHandle, id: usize, access: u32) -> Result<OwnedHandle> {
     let mut h = null_mut();
     ensure!(
         unsafe {
@@ -919,7 +919,7 @@ fn duplicate(parent: &OwnedHandle, id: usize, access: u32) -> Result<OwnedHandle
     );
     owned(h)
 }
-fn image_name(process: HANDLE) -> Result<Vec<u16>> {
+pub(crate) fn image_name(process: HANDLE) -> Result<Vec<u16>> {
     let mut buf = vec![0u16; 32768];
     let mut len = buf.len() as u32;
     ensure!(

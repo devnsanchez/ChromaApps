@@ -1,12 +1,14 @@
-# RustCore Chroma 0.3.13
+# RustCore Chroma 0.3.16
 
 Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 
 ## Identifier les outils disponibles
 
-**Diagnostic** et **Migration** listent les logiciels d’éclairage et de ventilation reconnus sur le PC. Chroma vérifie les inscriptions Windows, les services et les noms de processus sans lancer ces outils. **Actualiser** relit l’inventaire. Une nouvelle vérification automatique s’effectue environ une fois par minute au repos. Les utilitaires portables fermés peuvent rester invisibles.
+**Diagnostic** et **Migration** listent les logiciels d’éclairage et de ventilation reconnus sur le PC. Chroma vérifie les inscriptions Windows, les services et les noms de processus sans lancer ces outils. **Actualiser** relit l’inventaire. Quand la fenêtre principale est visible, Chroma le vérifie environ une fois par minute au repos. Les utilitaires portables fermés peuvent rester invisibles.
 
-Les indications **Éclairage** et **Ventilation** décrivent les fonctions possibles du logiciel. Un appareil USB sans protocole prévu reste en détection seule. Chroma masque les réglages de la carte ASUS et du Kraken sur les autres configurations. Le contrôle des moteurs reste verrouillé et la régulation en place doit rester active.
+En mode mini ou masqué, Chroma reporte les contrôles périodiques de l’inventaire jusqu’au retour à la fenêtre principale, sauf si les envois automatiques sont autorisés. Les sondes, les alertes et la régulation active continuent de fonctionner. L’historique garde jusqu’à 1 200 relevés. [Mesures de performance et tests isolés](docs/performances.md)
+
+Les indications **Éclairage** et **Ventilation** décrivent les fonctions possibles du logiciel. Un appareil USB sans protocole prévu reste en détection seule. Chroma masque les réglages de la carte ASUS et du Kraken sur les autres configurations. Dans **Refroidissement**, la disponibilité de chaque commande dépend aussi des sondes, des droits Windows et du mode actuel du contrôleur.
 
 ## Changer une couleur
 
@@ -49,7 +51,15 @@ La conservation vise les couleurs fixes sur les appareils alimentés. Une coupur
 3. **Mon installation → Kraken** règle l’anneau et le logo ensemble. Pour deux couleurs différentes, sélectionne les zones séparément dans l’éditeur puis choisis leur couleur. **Paramètres → Synchroniser en violet** inclut le Kraken quand il est disponible.
 4. **Relancer CAMService** termine la session. Rouvre ensuite NZXT CAM pour retrouver ses profils. L’assistant rétablit aussi le service si Chroma se ferme, si CAM revient, après 25 secondes sans mesures valides ou après huit heures. Le service seul ne relance pas l’interface de CAM.
 
-Les mesures et les LED compatibles sont autonomes. Le contrôle des moteurs est verrouillé. Si une application assure la régulation des vitesses, conserve-la pour cette fonction. Le bilan personnel de compatibilité reste dans le dossier local `docs/parite.md`.
+## Piloter le refroidissement
+
+Au lancement, Windows peut demander l’autorisation pour le moteur de refroidissement ASUS et NVIDIA. L’ouverture du moteur ne change aucune vitesse. En cas de refus, utilise **Refroidissement → Réessayer l’accès avancé**.
+
+- Dans **Mesures du PC**, chaque modification de vitesse, de courbe ou de préréglage déclenche l’envoi et la sauvegarde locale. La consigne Chroma indique le pourcentage retenu pour ASUS et NVIDIA. Compare avec la vitesse mesurée et vérifie les alertes. **Rendre le contrôle** libère le canal. **Terminer la session** libère tous les canaux logiciels.
+- Sur le **Kraken X2 6.2**, chaque modification remplace ensemble les deux courbes sur liquide. Vérifie aussi le profil de l’autre canal avant de modifier le premier. Un canal sans profil utilise Équilibré. Les courbes d’origine ne sont pas relisibles. L’envoi peut être partiel en cas de coupure USB. Le secours à 100 % remplace les deux courbes.
+- Le **Simulateur** ne transmet rien et ne conserve pas les essais. Les canaux déjà actifs poursuivent leur régulation.
+
+Consulte les [limites, protections et conditions de reprise](docs/refroidissement.md) avant le premier essai.
 
 ## Fermeture et démarrage
 

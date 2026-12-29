@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -98,14 +98,21 @@ fn validate_settings(v: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn load(path: &Path) -> Result<Value> {
-    ensure!(
-        path.metadata()?.len() < 2_000_000,
-        "Fichier trop volumineux"
-    );
-    let v: Value = serde_json::from_slice(&fs::read(path)?)?;
+const SETTINGS_LIMIT: usize = 2_000_000;
+
+fn read_settings(path: &Path) -> Result<(Value, Vec<u8>)> {
+    let file = fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    ensure!(size < SETTINGS_LIMIT as u64, "Fichier trop volumineux");
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(SETTINGS_LIMIT as u64).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() < SETTINGS_LIMIT, "Fichier trop volumineux");
+    let v: Value = serde_json::from_slice(&bytes)?;
     validate_settings(&v)?;
-    Ok(v)
+    Ok((v, bytes))
+}
+fn load(path: &Path) -> Result<Value> {
+    read_settings(path).map(|(value, _)| value)
 }
 fn settings(root: &Path, action: &str, req: &Value) -> Result<Value> {
     let _guard = FILES.lock().unwrap_or_else(|e| e.into_inner());
@@ -115,9 +122,10 @@ fn settings(root: &Path, action: &str, req: &Value) -> Result<Value> {
         let v = &req["value"];
         validate_settings(v)?;
         let bytes = serde_json::to_vec_pretty(v)?;
-        ensure!(bytes.len() < 2_000_000, "Paramètres trop volumineux");
-        if path.exists() && load(&path).is_ok() {
-            atomic(&backup, &fs::read(&path)?)?;
+        ensure!(bytes.len() < SETTINGS_LIMIT, "Paramètres trop volumineux");
+        // Back up exactly the bytes validated, even if another writer replaces the file.
+        if let Ok((_, previous)) = read_settings(&path) {
+            atomic(&backup, &previous)?;
         }
         atomic(&path, &bytes)?;
         return Ok(json!({"ok":true}));
@@ -445,6 +453,7 @@ fn cam_control(action: &str, req: &Value) -> Result<Value> {
 /// Seul le thread natif de l'application entretient le prêt, même en mode réduit.
 pub fn monitored_sample() -> Value {
     let mut sample = telemetry::sample();
+    cooling::monitor(&mut sample);
     // Enumerate only. Failure is distinct from an unplugged device.
     if let Ok(products) = razer::products() {
         sample["razer_hid"] = json!(products);
@@ -472,9 +481,17 @@ pub fn dispatch(root: &Path, req: &Value, gui: bool) -> Result<Value> {
     match action {
         "inventory" | "devices.list" => Ok(inventory::scan()),
         "sensors" | "telemetry" => Ok(telemetry::sample()),
-        "status" => Ok(
-            json!({"app":"chroma","version":env!("CARGO_PKG_VERSION"),"writes":WRITES.load(Ordering::SeqCst),"startup":startup(None).ok(),"profile":settings(root,"settings.get",req)?["active"]}),
-        ),
+        "status" => {
+            let mut status = json!({
+                "app":"chroma","version":env!("CARGO_PKG_VERSION"),
+                "writes":WRITES.load(Ordering::SeqCst),"startup":startup(None).ok()
+            });
+            // The desktop requests settings.get separately during initialization.
+            if !gui || req["skipProfile"] != true {
+                status["profile"] = settings(root, "settings.get", req)?["active"].clone();
+            }
+            Ok(status)
+        }
         "settings.get" | "settings.previous" => settings(root, action, req),
         "settings.save" if gui => settings(root, action, req),
         "profiles.list" => Ok(settings(root, "settings.get", req)?
@@ -534,6 +551,10 @@ pub fn dispatch(root: &Path, req: &Value, gui: bool) -> Result<Value> {
         "display.read" | "display.set" => {
             let _active = Active::new();
             display::run(req)
+        }
+        a if cooling::is_command(a) => {
+            let _active = Active::new();
+            cooling::command(req, gui)
         }
         a if a.starts_with("cooling.") => cooling::run(req),
         "profile.import" if gui => {
@@ -658,6 +679,51 @@ mod tests {
         }
         assert!(!t.path().join("settings.json").exists());
     }
+    #[test]
+    fn status_skips_the_profile_only_for_explicit_desktop_requests() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("settings.json");
+        let request = json!({"action":"status","skipProfile":true});
+        fs::write(&path, br#"{"version":1,"active":"Nuit"}"#).unwrap();
+        assert_eq!(
+            dispatch(t.path(), &request, false).unwrap()["profile"],
+            "Nuit"
+        );
+        let normal = dispatch(t.path(), &json!({"action":"status"}), true).unwrap();
+        assert_eq!(normal["profile"], "Nuit");
+        fs::write(&path, b"{").unwrap();
+        let light = dispatch(t.path(), &request, true).unwrap();
+        assert!(light.get("profile").is_none());
+        assert_eq!(light["version"], normal["version"]);
+        assert!(dispatch(t.path(), &request, false).is_err());
+    }
+
+    #[test]
+    fn backup_preserves_validated_bytes_and_survives_invalid_settings() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("settings.json");
+        let backup = t.path().join("settings.previous.json");
+        let original = "{\r\n  \"active\" : \"Été\", \"version\" : 1 }\r\n".as_bytes();
+        fs::write(&path, original).unwrap();
+        let save = || {
+            let req = json!({"action":"settings.save","value":{"version":1}});
+            dispatch(t.path(), &req, true).unwrap();
+        };
+        save();
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        fs::write(&path, br#"{"version":2}"#).unwrap();
+        save();
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(SETTINGS_LIMIT as u64)
+            .unwrap();
+        assert_eq!(
+            load(&path).unwrap_err().to_string(),
+            "Fichier trop volumineux"
+        );
+    }
+
     #[test]
     fn backup() {
         let t = tempfile::tempdir().unwrap();

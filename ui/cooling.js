@@ -3,11 +3,11 @@
   const labels = {
     kraken_fan: ["Radiateur", "Kraken X2 · PWM", "fan_rpm"],
     kraken_pump: ["Pompe", "Kraken X2 · PWM", "pump_rpm"],
-    cha1: ["Prise boîtier 1", "CHA_FAN1"],
-    cha2: ["Prise boîtier 2", "CHA_FAN2"],
-    cha3: ["Prise boîtier 3", "CHA_FAN3"],
-    cpu: ["Prises CPU", "CPU_FAN + OPT"],
-    aio: ["Prise AIO", "AIO_PUMP"],
+    cha1: ["Prise boîtier 1", "CHA_FAN1", "cha1_rpm"],
+    cha2: ["Prise boîtier 2", "CHA_FAN2", "cha2_rpm"],
+    cha3: ["Prise boîtier 3", "CHA_FAN3", "cha3_rpm"],
+    cpu: ["Prises CPU", "CPU_FAN + OPT", "cpu_rpm"],
+    aio: ["Prise AIO", "AIO_PUMP", "aio_rpm"],
     gpu: ["Carte graphique", "Commande GPU", "gpu_fan"],
   };
   const presets = {
@@ -53,6 +53,53 @@
     return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">${shape}</svg>`;
   };
 
+  // One writer for the whole editor, even when navigating between pages.
+  // Keep the newest snapshot for each output. Both Kraken curves share a report.
+  const pending = new Map(), notices = new Map();
+  let writing = "", manual = false, redraw = () => {}, lastKraken = "";
+  let saveTimer, saving = false, nextSave, saveError = "";
+  const transmitting = () => !!writing || pending.size > 0;
+  window.coolingBusy = () => manual || transmitting() || saving || !!nextSave;
+  async function sendNext() {
+    if (writing || !pending.size) return;
+    const [key, job] = pending.entries().next().value;
+    pending.delete(key);
+    writing = key;
+    redraw();
+    try {
+      await job.send();
+      notices.delete(key);
+    } catch (e) {
+      const message = `${job.label} · envoi non confirmé. ${e.message || e}`;
+      notices.set(key, message);
+      // Do not immediately overwrite a fallback or reclaim a channel after
+      // an external owner, a lost sensor or an interrupted USB transfer.
+      pending.delete(key);
+      job.toast(message);
+    } finally {
+      writing = "";
+      if (pending.size) sendNext();
+      else redraw();
+    }
+  }
+  async function saveNext() {
+    if (saving || !nextSave) return;
+    saving = true;
+    const api = nextSave;
+    nextSave = null;
+    try {
+      await api.save();
+      saveError = "";
+    } catch (e) {
+      saveError = `Échec de sauvegarde. ${e.message || e}`;
+      api.toast(saveError);
+    } finally {
+      saving = false;
+      if (nextSave && !saveTimer) saveNext();
+      redraw();
+    }
+  }
+  const keyOf = (id) => id.startsWith("kraken_") ? "kraken" : id;
   let generation = 0;
   window.drawCooling = async function (container, api) {
     const instance = ++generation;
@@ -92,7 +139,7 @@
       return;
     }
     const saved = api.getSettings().cooling;
-    const entries = structuredClone(
+    let entries = structuredClone(
       saved?.version === 1 &&
         saved.channels &&
         typeof saved.channels === "object" &&
@@ -109,13 +156,14 @@
       seq = 0,
       layoutSeq = 0,
       graphDrag = null,
-      dirty = false,
       result = null,
-      busy = false;
+      real = null;
     let sim = false,
       fault = "",
       sample = api.sample() || {};
-    const beforeImport = new Map();
+    let session = sample.cooling_control || {}, checks = session.check,
+      checking = false, connectError = "";
+    let beforeImport = new Map();
     const demo = {
       cpu_temp: 54,
       gpu_temp: 62,
@@ -126,7 +174,7 @@
       age_ms: 0,
     };
     const input = () => (sim ? demo : sample);
-    const available = () => channels.map((c) => c.id);
+
     const name = (c) =>
       String(entries[c.id]?.mapping?.name || "")
         .trim()
@@ -137,17 +185,72 @@
     const model = (channel, preset = "balanced", source) =>
       api.call("cooling.preset", { channel, preset, source });
     const validate = (profile) => api.call("cooling.validate", { profile });
-    const markDirty = () => {
-      dirty = true;
-      const el = $("#cc-save");
-      if (el) {
-        el.disabled = false;
-        el.textContent = "Enregistrer les réglages";
-      }
+    const minimum = (c = channel) => sim ? c.floor : Math.max(c.floor,
+      c.control === "asus" ? (checks?.asus?.minimum?.[c.id] ?? 60)
+        : c.control === "gpu" ? (checks?.gpu?.min ?? 40) : 0);
+    const constrain = (profile, c = channel) => {
+      if (sim) return;
+      const floor = minimum(c);
+      if (profile.fixed != null) profile.fixed = Math.max(profile.fixed, floor);
+      for (const point of [...profile.points, ...(profile.gpu_points || [])])
+        point[1] = Math.max(point[1], floor);
     };
-    const touch = () => {
+    const persist = (continuous = false) => {
+      if (sim) return;
+      remember();
+      api.getSettings().cooling = {version: 1, selected: channel.id, channels: structuredClone(entries)};
+      nextSave = api;
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      if (continuous) saveTimer = setTimeout(() => {
+        saveTimer = null;
+        saveNext();
+      }, 160);
+      else saveNext();
+      redraw();
+    };
+    const submit = (id = channel.id, continuous = false) => {
+      if (sim || manual || !alive()) return;
+      const key = keyOf(id), pair = key === "kraken";
+      const snapshot = structuredClone(entries);
+      const label = labels[id][0];
+      if (pair) lastKraken = "";
+      pending.set(key, {label, toast: api.toast, send: async () => {
+        if (pair) {
+          const fan = snapshot.kraken_fan?.profile ?? await model("kraken_fan");
+          const pump = snapshot.kraken_pump?.profile ?? await model("kraken_pump");
+          const response = await api.call("cooling.kraken_apply", {fan, pump, live:true, confirm:true});
+          lastKraken = response.message;
+          if (alive() && response.sent) {
+            for (const metric of ["fan_rpm", "pump_rpm"])
+              if (Number.isFinite(response[metric])) sample = {...sample, [metric]:response[metric]};
+            showReadings();
+          }
+        } else {
+          const response = await api.call("cooling.apply", {profile:snapshot[id].profile, confirm:true});
+          if (alive()) {
+            accept(response);
+            if (!sim) evaluate();
+          }
+        }
+        // Do not flood USB or the board during a sustained drag. Discrete
+        // changes start immediately and the trailing snapshot always runs.
+        if (continuous) await new Promise(resolve => setTimeout(resolve, pair ? 160 : 60));
+      }});
+      sendNext();
+      redraw();
+    };
+    const edited = (continuous = false) => {
+      if (sim) return;
+      constrain(p);
+      remember();
+      submit(channel.id, continuous);
+      persist(continuous);
+    };
+    const touch = (continuous = false) => {
+      ++layoutSeq;
       preset = "custom";
-      markDirty();
+      edited(continuous);
       mem = null;
       result = null;
       seq++;
@@ -179,6 +282,7 @@
       if (!next) next = await model(c.id);
       if (!alive() || ticket !== layoutSeq) return;
       channel = c;
+      constrain(next);
       p = next;
       preset = Object.hasOwn(presets, variant) ? variant : "balanced";
       branch = "points";
@@ -192,10 +296,174 @@
         channel.id.startsWith("kraken") &&
         p.source === "liquid" &&
         !(p.hysteresis + p.rise + p.fall + p.smoothing);
-      $("#cc-method").textContent = onboard
-        ? "Courbe autonome à vérifier · firmware 4 ou ultérieur"
-        : "Simulation logicielle · nécessite le moteur actif";
+      $("#cc-method").textContent = sim ? "Simulation · commandes matérielles désactivées"
+        : onboard ? "Courbe embarquée · Kraken X2 6.2"
+        : channel.id.startsWith("kraken") ? "Aperçu uniquement · utilise le liquide sans filtres pour programmer le Kraken"
+        : channel.id === "gpu" ? "Ventilateurs NVIDIA · régulation par Chroma"
+        : "Service ASUS · régulation par Chroma";
     };
+    const active = () => session.active?.find((row) => row.channel === channel.id);
+    function accept(response) {
+      session = response;
+      if (session.check) checks = session.check;
+      if (response.connected && response.sample) {
+        sample = { ...sample, cpu_temp: null, ...response.sample };
+      }
+    }
+    redraw = () => {
+      if (alive() && p) paintControls();
+    };
+    const refresh = async () => {
+      if (checking || !alive()) return;
+      checking = true;
+      try {
+        const scan = await api.call("cooling.check");
+        if (scan.session && !transmitting()) accept(scan.session);
+        checks = scan;
+        connectError = "";
+      } catch (e) {
+        connectError = e.message || String(e);
+      } finally {
+        checking = false;
+        if (alive()) paintControls();
+      }
+    };
+    function paintControls() {
+      if (!$("#cc-access")) return;
+      $(".cc-columns").inert = manual;
+      $("#cc-sim").disabled = manual || transmitting();
+      const saved = $("#cc-persistence");
+      saved.textContent = saveError || (saving || nextSave ? "Sauvegarde…" : "Sauvegarde automatique");
+      saved.classList.toggle("cc-alert", !!saveError);
+      const key = keyOf(channel.id);
+      const sending = writing === key || pending.has(key);
+      const locked = manual || transmitting();
+      const running = session.active || [], owns = active();
+      const status = (n) => n ? `Chroma · ${n.duty} %` : "";
+      const summary = running.map((n) => `${labels[n.channel]?.[0]} ${n.duty} %`).join(" · ");
+      $("#cc-session").textContent = summary || (session.elevated ? "Accès avancé ouvert" : "Modification en direct");
+      $("#cc-session").title = summary;
+      for (const el of $$("[data-cc-channel]")) {
+        const row = running.find((n) => n.channel === el.dataset.ccChannel);
+        el.classList.toggle("cc-owned", !!row);
+        el.title = status(row);
+      }
+      const show = (selector, visible) => {
+        const el = $(selector);
+        el.hidden = !visible;
+        el.disabled = locked || !visible;
+        return el;
+      };
+      show("#cc-access", !session.elevated && !running.length && !checking);
+      show("#cc-end", !!session.connected);
+      const group = channel.control, info = checks?.[group];
+      const pair = group === "kraken", asus = group === "asus";
+      const available = info?.available === true && (!asus || info.channels?.includes(channel.id));
+      const valid = !result?.fault || result.fault === "hot";
+      const readyPair = sample.firmware === "6.2" &&
+        sample.liquid_temp >= 15 && sample.liquid_temp < 40 &&
+        sample.pump_rpm >= 1000 && sample.pump_rpm <= 3500 &&
+        sample.fan_rpm >= 250 && sample.fan_rpm <= 3500;
+      const onboard = (v) => !v || (v.source === "liquid" && !(v.hysteresis + v.rise + v.fall + v.smoothing));
+      const both = !pair || (onboard(p) && onboard(entries[channel.id === "kraken_pump" ? "kraken_fan" : "kraken_pump"]?.profile));
+      const retry = show("#cc-retry", !owns || notices.has(key));
+      retry.disabled = locked || !available || !result || !valid || !both ||
+        (asus && !Number.isFinite(sample.cpu_temp)) || (pair && !readyPair);
+      retry.textContent = notices.has(key) ? "Réessayer" : "Renvoyer le réglage";
+      show("#cc-auto", !!owns);
+      show("#cc-full", pair).disabled = locked || !pair || !available;
+      show("#cc-scan", !available || pair).disabled = locked || checking;
+      $("#cc-state").textContent = sending ? "Envoi en cours…"
+        : owns ? `Consigne Chroma · ${owns.duty} %`
+        : pair ? "Envoi direct · pompe et radiateur" : "Application dès modification";
+      let detail = channel.requirements;
+      if (!info) detail = connectError || "Vérification du matériel…";
+      else if (!available) {
+        detail = info.reasons?.[channel.id] || info.message || "Canal indisponible.";
+        if (asus && !session.elevated) detail += running.length
+          ? " Termine la session avant d’autoriser l’accès avancé."
+          : " Essaie « Réessayer l’accès avancé ».";
+      }
+      else if (pair) {
+        detail = !both ? "Sélectionne Liquide sur les deux canaux et règle les quatre filtres à zéro."
+          : sample.firmware !== "6.2" ? "Attente du Kraken X2 avec le firmware 6.2."
+          : !readyPair ? "Courbes indisponibles. Vérifie le liquide (15 à moins de 40 °C), la pompe (1 000 à 3 500 tr/min) et le radiateur (250 à 3 500 tr/min)."
+          : channel.requirements;
+      } else if (asus && !Number.isFinite(sample.cpu_temp)) detail = sample.reasons?.cpu_temp || "Température CPU nécessaire.";
+      else if (!asus) detail = `${info.fans} ${info.fans === 1 ? "ventilateur" : "ventilateurs"} · minimum ${info.min} % · 100 % dès 80 °C sur le GPU.`;
+      if (pair) {
+        const other = channel.id === "kraken_pump" ? "kraken_fan" : "kraken_pump";
+        const slot = entries[other];
+        const mode = slot?.profile?.fixed != null ? `${slot.profile.fixed} %` : presets[slot?.preset] || "Équilibré";
+        detail += ` ${labels[other][0]} · ${mode}. Chaque changement remplace les deux courbes. Les anciennes courbes ne sont pas récupérables.`;
+      } else if (asus && available) {
+        const signal = info.reported_duty?.[channel.id];
+        if (!owns && Number.isFinite(signal)) detail += ` Signal ASUS à la vérification · ${signal} %.`;
+        if (minimum() > 60 && channel.id !== "aio") detail += ` Minimum sur cette prise · ${minimum()} %.`;
+        if (sample.cpu_temp >= 70) detail += " Protection CPU active à 100 %.";
+      }
+      if (channel.id === "cpu") detail += ` CPU_OPT ${display(sample.cpu_opt_rpm, "tr/min")}.`;
+      $("#cc-detail").textContent = detail;
+      const warning = [notices.get(key), session.error, ...(session.warnings || []), pair && lastKraken].filter(Boolean).join(" ");
+      $("#cc-warning").textContent = warning;
+      $("#cc-warning").hidden = !warning;
+    }
+    const change = async (action, args, success) => {
+      if (sim || manual || transmitting() || !alive()) return false;
+      manual = true;
+      ++layoutSeq;
+      paintControls();
+      try {
+        const response = await api.call(action, { ...args, confirm: true });
+        if (action.startsWith("cooling.kraken_")) {
+          lastKraken = response.message;
+          notices.delete("kraken");
+          api.toast(lastKraken);
+        } else {
+          if (action === "cooling.restore") {
+            session = response;
+            notices.delete(args.channel);
+          } else accept(response);
+          if (!response.connected) {
+            for (const key of ["cpu_temp", "cpu_rpm", "cpu_opt_rpm", "cha1_rpm", "cha2_rpm", "cha3_rpm", "aio_rpm"]) {
+              sample = { ...sample, [key]: null };
+            }
+            checks = null;
+            refresh();
+          }
+          api.toast(success);
+        }
+        if (alive()) await evaluate();
+      } catch (e) {
+        if (action.startsWith("cooling.kraken_")) lastKraken = e.message;
+        throw e;
+      } finally {
+        manual = false;
+        redraw();
+      }
+    };
+    function bindControls() {
+      if (sim) return;
+      $("#cc-access").onclick = () => api.dialog("Autoriser le moteur de refroidissement ?",
+        "<p>Chroma demandera à Windows les droits du processus de refroidissement. Modifier un réglage en mode réel enverra directement la commande au matériel.</p>",
+        "Autoriser", () => change("cooling.connect", {}, "Accès demandé. Consulte l’état de chaque canal."));
+      $("#cc-end").onclick = () => api.dialog("Terminer la session ?",
+        "<p>Chroma rendra les ventilateurs NVIDIA au pilote et rétablira les courbes ASUS qu’il a remplacées. Les réglages embarqués du Kraken resteront en place.</p>",
+        "Terminer la session", () => change("cooling.disconnect", {}, "Session terminée."));
+      $("#cc-scan").onclick = refresh;
+      $("#cc-auto").onclick = () => {
+        const id = channel.id;
+        api.dialog(`Libérer ${name(channel)} ?`,
+          `<p>${id === "gpu" ? "Les ventilateurs reviendront en mode automatique NVIDIA." : "Chroma rétablira la courbe ASUS relevée avant la prise de contrôle."}</p>`,
+          "Rendre le contrôle", () => change("cooling.restore", {channel:id}, "Régulation précédente rétablie."));
+      };
+      $("#cc-full").onclick = () => api.dialog("Kraken à pleine vitesse ?",
+        "<p>La pompe et le radiateur recevront deux courbes à 100 %. Elles remplacent les réglages actuels, même après la fermeture de Chroma. Le Kraken ne permet pas de relire les courbes précédentes.</p>",
+        "Envoyer 100 %", () => change("cooling.kraken_full", {}));
+      $("#cc-retry").onclick = () => {
+        if (!$("#cc-retry").disabled) edited();
+      };
+    }
     const coords = () => {
       const w = Math.max(310, Math.round($("#cc-svg")?.clientWidth || 540));
       const h = 224,
@@ -270,11 +538,12 @@
       ].find((k) => !Number.isFinite(m[k]) && m.reasons?.[k]);
       const detail = missingKey && result?.fault === "missing" ? m.reasons[missingKey] : null;
       reason.textContent = result
-        ? (detail || result.reason) + (result.fault ? " · aucune commande envoyée" : "")
+        ? (detail || result.reason) + (result.fault ? " · aperçu" : "")
         : "Calcul de la demande…";
       $$("[data-reading]").forEach((node) => {
         node.textContent = rpm(channels.find((c) => c.id === node.dataset.reading));
       });
+      paintControls();
       graph();
     };
     const evaluate = async () => {
@@ -312,6 +581,10 @@
     window.coolingTick = (m) => {
       if (alive() && p) {
         sample = m || api.sample() || {};
+        if (sample.cooling_control && !manual && !transmitting()) {
+          session = sample.cooling_control;
+          if (session.check) checks = session.check;
+        }
         evaluate();
       }
     };
@@ -321,9 +594,9 @@
         next = points[i + 1];
       points[i] = [
         prev && next ? clamp(t, prev[0] + 1, next[0] - 1) : points[i][0],
-        next ? clamp(d, prev?.[1] ?? channel.floor, next[1]) : 100,
+        next ? clamp(d, prev?.[1] ?? minimum(), next[1]) : 100,
       ];
-      touch();
+      touch(graphDrag !== null);
       graph();
     };
     const renderPoints = () => {
@@ -331,11 +604,11 @@
       if (!target) return;
       const list = p[branch];
       if (p.fixed !== null) {
-        target.innerHTML = `<label class="cc-fixed">Consigne fixe <input type="range" min="${channel.floor}" max="100" value="${p.fixed}"><output>${p.fixed} %</output></label>`;
+        target.innerHTML = `<label class="cc-fixed">Consigne fixe <input type="range" min="${minimum()}" max="100" value="${p.fixed}"><output>${p.fixed} %</output></label>`;
         target.querySelector("input").oninput = (e) => {
           p.fixed = +e.target.value;
           target.querySelector("output").value = `${p.fixed} %`;
-          touch();
+          touch(true);
           graph();
           evaluate();
         };
@@ -345,7 +618,7 @@
         .map(
           ([t, d], i) => `
         <span><input type="number" aria-label="Température du point ${i + 1}" data-t="${i}" value="${t}" ${i > 0 && i < list.length - 1 ? `min="${list[i - 1][0] + 1}" max="${list[i + 1][0] - 1}"` : "disabled"}>
-        <input type="number" aria-label="Vitesse du point ${i + 1}" data-d="${i}" value="${d}" min="${list[i - 1]?.[1] ?? channel.floor}" max="${list[i + 1]?.[1] ?? 100}" ${i === list.length - 1 ? "disabled" : ""}>
+        <input type="number" aria-label="Vitesse du point ${i + 1}" data-d="${i}" value="${d}" min="${list[i - 1]?.[1] ?? minimum()}" max="${list[i + 1]?.[1] ?? 100}" ${i === list.length - 1 ? "disabled" : ""}>
         ${i > 0 && i < list.length - 1 ? `<button class="cc-remove" aria-label="Supprimer le point ${i + 1}" data-remove="${i}">×</button>` : ""}</span>`,
         )
         .join("")}</div>
@@ -406,7 +679,7 @@
         duty.value = d;
         if (pts[i - 1]) el.min = pts[i - 1][0] + 1;
         if (pts[i + 1]) el.max = pts[i + 1][0] - 1;
-        duty.min = pts[i - 1]?.[1] ?? channel.floor;
+        duty.min = pts[i - 1]?.[1] ?? minimum();
         duty.max = pts[i + 1]?.[1] ?? 100;
       });
     };
@@ -454,7 +727,7 @@
       branch = "points";
       mem = result = null;
       preset = name;
-      markDirty();
+      edited();
       rerender();
     };
     const readingLabel = () =>
@@ -518,8 +791,8 @@
       return `<details class="cc-block cc-detail" id="cc-cam"><summary>Comparer avec CAM <small>Consigne historique</small></summary>
         <p>Journal CAM ${isNaN(date) ? "" : "du " + date.toLocaleString("fr-FR")}. La courbe active reste à vérifier. L’import choisit la sonde liquide et conserve le plancher du canal. Dès 50 °C, la proposition passe à 100 %.</p>
         <div id="cc-cam-diff">${camDiff(history)}</div>
-        <p>Le délai de CAM${Number.isFinite(history.raw.hysteresis_s) ? " (" + history.raw.hysteresis_s + " s)" : ""} et les filtres logiciels ne sont pas repris. Les réglages du PC restent intacts.</p>
-        <div class="cc-copy"><button id="cc-import">Charger dans l’éditeur</button><button id="cc-undo" ${beforeImport.has(channel.id) ? "" : "disabled"}>Annuler l’import</button></div></details>`;
+        <p>Le délai de CAM${Number.isFinite(history.raw.hysteresis_s) ? " (" + history.raw.hysteresis_s + " s)" : ""} et les filtres logiciels ne sont pas repris.</p>
+        <div class="cc-copy"><button id="cc-import">${sim ? "Charger dans l’éditeur" : "Appliquer au Kraken"}</button><button id="cc-undo" ${beforeImport.has(channel.id) ? "" : "disabled"}>Annuler l’import</button></div></details>`;
     };
     const mappingMarkup = () => {
       const m = entries[channel.id]?.mapping || {},
@@ -553,23 +826,23 @@
     };
     const planMarkup =
       () => `<details class="cc-block cc-detail" id="cc-kraken"><summary>Courbes embarquées du Kraken <small>Plan de vérification</small></summary>
-      <p>Pompe et radiateur partagent la même échelle de température. Choisis « Liquide » sur les deux canaux et mets les quatre filtres à zéro. Un canal encore vide utilise le modèle Équilibré pour l’aperçu.</p>
+      <p>Pompe et radiateur partagent la même échelle de température. Choisis « Liquide » sur les deux canaux et mets les quatre filtres à zéro. Un canal encore vide utilise le modèle Équilibré.</p>
       <button id="cc-plan">Calculer la paire de courbes</button><div id="cc-rows"></div></details>`;
     const render = () => {
       if (!alive()) return;
       graphDrag = null;
       const dual = p.source === "max",
-        floor = channel.floor;
+        floor = minimum();
       const cam = inv.cam?.cooling?.[channel.id === "kraken_fan" ? "fan" : "pump"];
       const pairing = channel.id.startsWith("kraken"),
         read = labels[channel.id][2];
       const history = camCurve();
-      const canCopy = channels.filter((c) => c.id !== channel.id && c.floor === floor);
+      const canCopy = channels.filter((c) => c.id !== channel.id && c.floor === channel.floor && (sim || c.control === channel.control));
       root.innerHTML = `
       <div class="cc-top">
        <div class="cc-mode"><button id="cc-real" aria-pressed="${!sim}">Mesures du PC</button><button id="cc-sim" aria-pressed="${sim}">Simulateur</button></div>
-       <span class="cc-tag${sim ? " cc-alert" : ""}">${sim ? "Données simulées" : "Aperçu sans écriture"}</span>
-       <button id="cc-save" ${dirty ? "" : "disabled"}>${dirty ? "Enregistrer les réglages" : "Réglages locaux"}</button>
+       <span id="cc-session" class="cc-tag${sim ? " cc-alert" : ""}">${sim ? "Données simulées · régulation en cours inchangée" : "Modification en direct"}</span>
+       ${sim ? "" : '<button id="cc-access" hidden>Réessayer l’accès avancé</button><button id="cc-end" hidden>Terminer la session</button><small id="cc-persistence" role="status"></small>'}
       </div>
       ${
         sim
@@ -583,7 +856,7 @@
       <div class="cc-stack">
       <section class="cc-block cc-editor">
         <div class="cc-title"><div><h3>${esc(name(channel))}</h3><span id="cc-method"></span></div>
-        <label class="cc-select">Sonde<select id="cc-sensor" title="Changer de sonde reconstruit les points du modèle sélectionné">${options(sources, p.source)}</select></label></div>
+        <label class="cc-select">Sonde<select id="cc-sensor" title="Changer de sonde reconstruit les points du modèle sélectionné">${options(pairing && !sim && p.source === "liquid" ? {liquid:"Liquide"} : sources, p.source)}</select></label></div>
         <div id="cc-presets" class="cc-mode">${Object.entries(presets)
           .map(([v, label]) => `<button value="${v}" aria-pressed="${preset === v}">${label}</button>`)
           .join("")}</div>
@@ -592,12 +865,22 @@
         <span><small>${readingLabel()}</small><b id="cc-live" title="${read ? "" : "Retour tr/min à identifier"}">—</b></span>
         </div>
         <div id="cc-reason" role="status"></div>
+        ${sim ? "" : `<div class="cc-control">
+          <div><b id="cc-state"></b><small id="cc-detail"></small></div>
+          <div class="cc-actions">
+            <button type="button" id="cc-scan" hidden>Revérifier</button>
+            <button type="button" id="cc-auto" hidden>Rendre le contrôle</button>
+            <button type="button" id="cc-full" hidden>Secours à 100 %</button>
+            <button type="button" id="cc-retry" hidden>Renvoyer le réglage</button>
+          </div>
+          <small id="cc-warning" class="cc-alert" role="alert" hidden></small>
+        </div>`}
         <div class="cc-graph-head">
           ${dual ? `<div class="cc-mode"><button data-cc-branch="points" aria-pressed="${branch === "points"}">CPU</button><button data-cc-branch="gpu_points" aria-pressed="${branch === "gpu_points"}">GPU</button></div>` : `<span>${floor} à 100 % · ${sources[p.source]}</span>`}
           <label class="cc-check"><input id="cc-fixed" type="checkbox" ${p.fixed !== null ? "checked" : ""}> Vitesse fixe</label></div>
         <svg id="cc-svg" role="img" aria-label="Courbe de vitesse en fonction de la température. Ajuste les points au pointeur ou utilise les champs chiffrés sous le graphique."></svg>
         <div id="cc-points"></div>
-        <p class="cc-foot">${dual ? "Les pointillés montrent l’autre sonde. " : ""}Plancher d’aperçu de ${floor} %. La protection prévaut sur la courbe et le mode fixe.</p>
+        <p class="cc-foot">${dual ? "Les pointillés montrent l’autre sonde. " : ""}Minimum de ${floor} %. La protection prévaut sur la courbe et le mode fixe.</p>
       </section>
       <details class="cc-block cc-detail"><summary>Réponse et temporisation <small>Filtres logiciels</small></summary>
         <div class="cc-form">${[
@@ -608,20 +891,24 @@
         ]
           .map(
             ([k, l, max]) =>
-              `<label>${l}<input data-filter="${k}" type="number" min="0" max="${max}" value="${p[k]}"></label>`,
+              `<label>${l}<input data-filter="${k}" type="number" min="0" max="${max}" value="${p[k]}" ${pairing && !sim && !p[k] ? "disabled" : ""}></label>`,
           )
           .join("")}</div>
         <p>La protection passe en priorité dès 50 °C pour le liquide ou 85 °C pour le CPU ou le GPU. Ces seuils servent au simulateur.</p>
-        ${canCopy.length ? `<div class="cc-copy"><label>Copier la courbe vers <select id="cc-copy-target">${options(Object.fromEntries(canCopy.map((c) => [c.id, name(c)])))}</select></label><button id="cc-copy">Copier</button></div>` : ""}
+        ${canCopy.length ? `<div class="cc-copy"><label>Copier la courbe vers <select id="cc-copy-target">${options(Object.fromEntries(canCopy.map((c) => [c.id, name(c)])))}</select></label><button id="cc-copy">${sim ? "Copier" : "Copier et appliquer"}</button></div>` : ""}
       </details>
       ${mappingMarkup()}
       ${camMarkup(history)}
       ${pairing ? planMarkup() : ""}
-      <div class="cc-block cc-note"><b>Commande d’origine conservée</b>
-      <p>${esc(channel.blocked)} ${read ? "" : "Le retour de vitesse de cette prise reste à identifier."}</p>
+      <div class="cc-block cc-note"><b>${pairing ? "Régulation embarquée" : "Régulation pendant la session"}</b>
+      <p>${esc(channel.requirements)} ${sim ? "Les essais sont effacés à la sortie du simulateur." : "Chaque modification est envoyée au matériel et conservée sur ce PC. Ouvrir un canal ne change pas sa vitesse."}</p>
       ${pairing && cam ? `<p>Profil enregistré dans CAM · ${esc(cam.mode || "À vérifier")} / ${esc(cam.source || "À vérifier")} · courbe exacte à vérifier.</p>` : ""}
       </div></div></div>`;
       $("#cc-real").onclick = () => {
+        if (!sim) return;
+        ++layoutSeq;
+        ({entries, p, preset, channel, branch, beforeImport} = real);
+        real = null;
         sim = false;
         fault = "";
         mem = result = null;
@@ -629,6 +916,13 @@
         rerender();
       };
       $("#cc-sim").onclick = () => {
+        if (sim || manual || transmitting()) return;
+        ++layoutSeq;
+        remember();
+        real = {entries, p, preset, channel, branch, beforeImport};
+        entries = structuredClone(entries);
+        beforeImport = new Map();
+        p = structuredClone(p);
         sim = true;
         mem = result = null;
         rerender();
@@ -650,7 +944,7 @@
       $$("[data-cc-channel]").forEach(
         (el) =>
           (el.onclick = guard(async () => {
-            if (!busy) await switchChannel(channels.find((c) => c.id === el.dataset.ccChannel));
+            if (!manual) await switchChannel(channels.find((c) => c.id === el.dataset.ccChannel));
           })),
       );
       $$("#cc-presets button").forEach((el) => (el.onclick = guard(() => makePreset(el.value))));
@@ -691,32 +985,36 @@
               $(".cc-title h3").textContent = name(channel);
               $(".cc-rail-list [aria-pressed=true] b").textContent = name(channel);
             }
-            markDirty();
+            persist(true);
           }),
       );
       if ($("#cc-copy"))
         $("#cc-copy").onclick = guard(async () => {
           const target = $("#cc-copy-target").value;
+          const ticket = ++layoutSeq;
           const { profile } = await validate({ ...p, channel: target });
+          if (!alive() || ticket !== layoutSeq) return;
+          constrain(profile, channels.find(c => c.id === target));
           entries[target] = { profile, preset, mapping: entries[target]?.mapping || {} };
-          markDirty();
-          api.toast("Copie préparée. Enregistre pour la conserver.");
+          remember();
+          submit(target);
+          persist();
         });
       if (history) {
         $("#cc-import").onclick = guard(async () => {
-          const current = channel,
+          const ticket = ++layoutSeq,
             candidate = await validate(history.profile);
-          if (!alive() || channel !== current) return;
+          if (!alive() || ticket !== layoutSeq) return;
           if (!beforeImport.has(channel.id))
             beforeImport.set(channel.id, { profile: structuredClone(p), preset });
           p = candidate.profile;
           preset = "custom";
           branch = "points";
           mem = result = null;
-          markDirty();
+          edited();
           rerender();
           $("#cc-cam").open = true;
-          api.toast("Proposition chargée dans l’éditeur. Aucun changement sur le Kraken.");
+
         });
         $("#cc-undo").onclick = () => {
           const last = beforeImport.get(channel.id);
@@ -726,7 +1024,8 @@
           beforeImport.delete(channel.id);
           branch = "points";
           mem = result = null;
-          markDirty();
+          ++layoutSeq;
+          edited();
           rerender();
           $("#cc-cam").open = true;
         };
@@ -746,42 +1045,9 @@
             el.textContent = e.message || String(e);
           }
         });
-      $("#cc-save").onclick = guard(async () => {
-        if (busy) return;
-        busy = true;
-        remember();
-        try {
-          const settings = api.getSettings(),
-            old = settings.cooling;
-          const snapshot = structuredClone(entries),
-            selected = channel.id;
-          for (const [id, entry] of Object.entries(snapshot)) {
-            if (!available().includes(id)) continue;
-            const checked = await validate(entry.profile);
-            if (checked.profile.channel !== id) throw Error("Affectation de canal incompatible.");
-          }
-          if (!alive()) return;
-          settings.cooling = { version: 1, selected, channels: snapshot };
-          try {
-            await api.save();
-          } catch (e) {
-            settings.cooling = old;
-            throw e;
-          }
-          remember();
-          if (JSON.stringify(snapshot) === JSON.stringify(entries)) {
-            dirty = false;
-            if (alive()) {
-              $("#cc-save").textContent = "Réglages enregistrés";
-              $("#cc-save").disabled = true;
-            }
-          }
-          api.toast("Réglages enregistrés localement. Commande d’origine conservée.");
-        } finally {
-          busy = false;
-        }
-      });
+
       updateMethod();
+      bindControls();
       renderPoints();
       bindGraph();
       showReadings();
@@ -795,6 +1061,7 @@
     resize.observe(root);
     try {
       await switchChannel(channel);
+      if (!checks) await refresh();
     } catch (e) {
       if (alive()) root.textContent = `Impossible de charger la courbe. ${e.message || e}`;
     }

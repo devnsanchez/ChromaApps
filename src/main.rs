@@ -15,8 +15,11 @@ use tray_icon::{
 };
 use wry::{WebContext, WebViewBuilder};
 
-fn html() -> String {
-    include_str!("../ui/index.html")
+const HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/index.html"));
+
+#[test]
+fn embedded_ui_matches_sources() {
+    let expected = include_str!("../ui/index.html")
         .replace("/*STYLE*/", include_str!("../ui/style.css"))
         .replace("/*COOLSTYLE*/", include_str!("../ui/cooling.css"))
         .replace("<!--LOGO-->", include_str!("../assets/brand.svg"))
@@ -24,8 +27,34 @@ fn html() -> String {
         .replace("/*RIG*/", include_str!("../ui/rig.js"))
         .replace("/*COOL*/", include_str!("../ui/cooling.js"))
         .replace("/*MONITOR*/", include_str!("../ui/monitor.js"))
-        .replace("/*APP*/", include_str!("../ui/app.js"))
+        .replace("/*APP*/", include_str!("../ui/app.js"));
+    assert!(HTML == expected, "L’interface intégrée diffère des sources");
 }
+
+// Value's Display writes JSON directly, without rebuilding a tree for the envelope.
+fn ipc_reply(id: u64, result: Result<Value, String>) -> String {
+    match result {
+        Ok(v) => format!("window.receive(...[{id},null,{v}])"),
+        Err(message) => format!("window.receive(...[{id},{}])", Value::String(message)),
+    }
+}
+
+#[test]
+fn ipc_reply_preserves_json_and_escapes_errors() {
+    let value = json!({"profiles":[{"name":"Écran \"1\"\n\\", "active":true}, null]});
+    let expected = json!([42, null, value]);
+    assert_eq!(
+        ipc_reply(42, Ok(value)),
+        format!("window.receive(...{expected})")
+    );
+    let error = "\"] );\r\nÉchec \\";
+    let expected = json!([9, error]);
+    assert_eq!(
+        ipc_reply(9, Err(error.into())),
+        format!("window.receive(...{expected})")
+    );
+}
+
 enum Msg {
     Js(String),
     FrameTheme { light: bool },
@@ -84,6 +113,9 @@ fn frame_theme(window: &tao::window::Window, light: bool) {
 }
 
 fn main() {
+    if let Some(code) = chroma::cooling::helper() {
+        std::process::exit(code);
+    }
     if let Some(code) = chroma::lease::helper() {
         std::process::exit(code);
     }
@@ -205,7 +237,7 @@ fn run() -> Result<()> {
     let proxy = event_loop.create_proxy();
     let dir = base.clone();
     let view = WebViewBuilder::new_with_web_context(&mut context)
-        .with_html(html())
+        .with_html(HTML)
         .with_background_color((17, 20, 25, 255))
         .with_initialization_script(if bench {
             "window.chromaSmoke=true;window.benchmark=true;"
@@ -225,25 +257,30 @@ fn run() -> Result<()> {
                 return;
             };
             let Some(id) = msg["n"].as_u64() else { return };
-            let p = proxy.clone();
-            let root = dir.clone();
             let a = msg["action"].as_str().unwrap_or_default();
             if a == "frameTheme" {
                 if let Some(light) = msg["light"].as_bool() {
-                    let _ = p.send_event(Msg::FrameTheme { light });
+                    let _ = proxy.send_event(Msg::FrameTheme { light });
                 }
                 return;
             }
             if a == "smoke" && smoke {
-                let _ = p.send_event(Msg::Smoke(msg["report"].to_string()));
+                let _ = proxy.send_event(Msg::Smoke(msg["report"].to_string()));
                 return;
             }
             if matches!(a, "mini" | "full" | "quit" | "hide" | "quitForUpdate") {
-                let _ = p.send_event(Msg::Menu(a.to_owned()));
+                let _ = proxy.send_event(Msg::Menu(a.to_owned()));
                 return;
             }
+            let p = proxy.clone();
+            let root = dir.clone();
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(|| {
+                    if smoke
+                        && chroma::cooling::is_command(msg["action"].as_str().unwrap_or_default())
+                    {
+                        anyhow::bail!("Commande thermique désactivée pendant les tests.");
+                    }
                     if !smoke
                         && matches!(
                             msg["action"].as_str(),
@@ -256,15 +293,16 @@ fn run() -> Result<()> {
                     }
                 });
                 let reply = match result {
-                    Ok(Ok(v)) => json!([id, null, v]),
-                    Ok(Err(e)) => json!([id, format!("{e:#}")]),
-                    Err(_) => json!([id, "Erreur interne. Actualise les données."]),
+                    Ok(Ok(v)) => Ok(v),
+                    Ok(Err(e)) => Err(format!("{e:#}")),
+                    Err(_) => Err("Erreur interne. Actualise les données.".into()),
                 };
-                let _ = p.send_event(Msg::Js(format!("window.receive(...{reply})")));
+                let _ = p.send_event(Msg::Js(ipc_reply(id, reply)));
             });
         })
         .build(&window)?;
     if !smoke && std::env::args_os().skip(1).all(|arg| arg == "--tray") {
+        chroma::cooling::startup();
         chroma::check_at_startup();
     }
     let p = event_loop.create_proxy();
@@ -348,7 +386,9 @@ fn run() -> Result<()> {
             }
             Event::UserEvent(Msg::Menu(s)) => {
                 if s == "quitForUpdate" {
-                    if update.as_ref().is_some_and(|r| r.consume_if_idle()) {
+                    if update.as_ref().is_some_and(|r| r.consume_if_idle())
+                        && chroma::cooling::shutdown().is_ok()
+                    {
                         chroma::aura::shutdown();
                         *flow = ControlFlow::Exit;
                     }
@@ -368,6 +408,11 @@ fn run() -> Result<()> {
                 }
                 if s == "quit" {
                     if chroma::WRITES.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                        if let Err(e) = chroma::cooling::shutdown() {
+                            let message = json!(format!("{e:#} Vérifie la ventilation avant de quitter."));
+                            let _ = view.evaluate_script(&format!("notify({message})"));
+                            return;
+                        }
                         chroma::aura::shutdown();
                         *flow = ControlFlow::Exit;
                     } else {

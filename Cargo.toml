@@ -1,6 +1,6 @@
 [package]
 name = "chroma"
-version = "0.3.13"
+version = "0.3.16"
 edition = "2024"
 publish = false
 autobins = false
@@ -30,6 +30,7 @@ tray-icon="0.29"
 rfd="0.17"
 hidapi="2.6"
 winreg="0.56"
+windows-core="0.62.2"
 windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_Media_Audio_Endpoints"] }
 sysinfo="0.37"
 libloading="0.8"
