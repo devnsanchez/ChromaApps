@@ -1,4 +1,4 @@
-# RustCore Chroma 0.3.16
+# RustCore Chroma 0.3.17
 
 Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 
@@ -9,6 +9,12 @@ Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](http
 En mode mini ou masqué, Chroma reporte les contrôles périodiques de l’inventaire jusqu’au retour à la fenêtre principale, sauf si les envois automatiques sont autorisés. Les sondes, les alertes et la régulation active continuent de fonctionner. L’historique garde jusqu’à 1 200 relevés. [Mesures de performance et tests isolés](docs/performances.md)
 
 Les indications **Éclairage** et **Ventilation** décrivent les fonctions possibles du logiciel. Un appareil USB sans protocole prévu reste en détection seule. Chroma masque les réglages de la carte ASUS et du Kraken sur les autres configurations. Dans **Refroidissement**, la disponibilité de chaque commande dépend aussi des sondes, des droits Windows et du mode actuel du contrôleur.
+
+## Suivre les mesures
+
+La première ouverture de **Suivi** affiche une sonde qui répond, même sur un ordinateur dépourvu de sonde GPU. Sélectionne une autre mesure dans la liste ou depuis le bandeau. Chroma conserve ce choix pendant la session, y compris si la sonde cesse de répondre. Sur une fenêtre étroite, le tableau privilégie la mesure actuelle et le bouton d’alerte.
+
+La cloche permet de fixer un seuil haut ou bas. Après deux relevés distincts consécutifs hors seuil, le tableau signale la mesure et le panneau **Alertes** précise la valeur. Le même mécanisme signale une perte de mesure. Le réglage des alertes laisse les vitesses de ventilation et de pompe inchangées.
 
 ## Changer une couleur
 

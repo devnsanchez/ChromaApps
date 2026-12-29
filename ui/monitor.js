@@ -25,6 +25,7 @@
   ];
   const byKey = new Map(metrics.map((m) => [m[0], m]));
   const finite = Number.isFinite;
+  const validTime = (stamp) => finite(stamp) && stamp > 0 && stamp < 8.64e15;
   const number = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
   const time = new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const fmt = (v, unit = "") => (finite(v) ? `${number.format(v)}${unit ? " " + unit : ""}` : "—");
@@ -33,8 +34,11 @@
     breaches = new Map(),
     events = [];
   let key = "gpu_temp",
+    initialChoice = true,
     minutes = 5,
     panel,
+    graph,
+    lastAlertStamp,
     selectedTime = null,
     lastStamp = 0,
     refreshedBattery;
@@ -48,6 +52,19 @@
     .rcm .overview{display:grid;grid-template-columns:minmax(0,1fr) clamp(215px,24%,330px);gap:14px}
     .rcm .chart{position:relative;min-height:140px;height:clamp(140px,19vh,230px);margin:0 6px 0 46px;cursor:crosshair;outline-offset:7px}
     .rcm .chart svg{width:100%;height:100%;overflow:visible}
+    .rcm .chart .end-dot{position:absolute;right:-4px;border-radius:50%;width:8px;height:8px;background:var(--accent);box-shadow:0 0 0 5px var(--soft);transform:translateY(-50%)}
+    .rcm .chart [hidden]{display:none}
+    .rcm .chart .trace{stroke:var(--accent)}
+    .rcm .chart .threshold{stroke:var(--amber)}
+    .rcm .chart .grid-lines{stroke:var(--line)}
+    .rcm .chart .tick,.rcm .chart .stamp,.rcm .figure{font-variant-numeric:tabular-nums}
+    .rcm .chart .probe{max-width:96%;overflow:hidden;text-overflow:ellipsis}
+    .rcm #rcm-current{font-size:clamp(24px,3cqi,36px);line-height:1.15;letter-spacing:-.02em}
+    .rcm .cell.on{box-shadow:inset 3px 0 var(--accent)}
+    .rcm .cell .figure.warn::before{content:"!";display:inline-grid;place-items:center;width:16px;height:16px;border:1px solid currentColor;border-radius:50%;margin-right:5px;font:bold 11px/1 sans-serif}
+    .rcm .cell .limit{max-width:100%}
+    .rcm .cell .limit span{overflow:hidden;text-overflow:ellipsis}
+    @media(forced-colors:active){.rcm .cell.on{outline:2px solid Highlight;outline-offset:-2px}.rcm .chart .trace{stroke:CanvasText}.rcm .chart .threshold{stroke:LinkText}.rcm .chart .grid-lines{stroke:GrayText}}
     .rcm .tick{position:absolute;right:calc(100% + 10px);transform:translateY(-50%);white-space:nowrap}
     .rcm .stamp{position:absolute;top:calc(100% + 7px);transform:translateX(-50%)}
     .rcm .tick,.rcm .stamp{font-size:11px;color:var(--muted)}
@@ -71,11 +88,12 @@
     .rcm .alarm-note{max-height:86px;overflow:auto;display:grid;gap:6px;line-height:1.4;font-size:13px}
     .rcm dialog input[type=number]{width:100%}
     @container(max-width:850px){.rcm .overview{grid-template-columns:1fr}.rcm .side{display:grid;grid-template-columns:1fr 1fr}.rcm .cell{grid-template-columns:minmax(145px,2fr) repeat(3,minmax(70px,1fr)) 95px;gap:6px;padding:8px 11px}.rcm .trend{display:none}}
-    @container(max-width:605px){.rcm .cell{grid-template-columns:minmax(110px,2fr) minmax(84px,1fr) 92px}.rcm .range{display:none}.rcm .side{grid-template-columns:1fr}.rcm .chart .stamp.middle{display:none}.rcm .cell .icon:first-child{display:none}}
+    @container(max-width:605px){.rcm .cell{grid-template-columns:minmax(0,2fr) minmax(90px,1fr) 88px}.rcm .range{display:none}.rcm .side{grid-template-columns:1fr}.rcm .chart .stamp.middle{display:none}.rcm .cell .icon:first-child{display:none}}
+    @container(max-width:440px){.rcm .cell{grid-template-columns:minmax(0,1fr) 96px;row-gap:0}.rcm .cell.muted.sm{display:none}.rcm .cell [data-choose]{grid-column:1/-1}.rcm .cell .figure{text-align:left}.rcm .chart{margin-left:40px}.rcm .chart .stamp:not(.edge){display:none}}
   `;
   // Track session extrema separately from the sliding window used for plotting.
   function remember(s) {
-    if (!finite(s?.timestamp) || s.timestamp === lastStamp) return;
+    if (!validTime(s?.timestamp) || s.timestamp === lastStamp) return;
     lastStamp = s.timestamp;
     for (const [k] of metrics) {
       let v = s[k];
@@ -95,6 +113,9 @@
       : null;
   }
   function alertTick(s, api) {
+    // A repeated delivery of the same acquisition is not a second reading.
+    if (validTime(s.timestamp) && s.timestamp === lastAlertStamp) return;
+    lastAlertStamp = s.timestamp;
     for (const [k, name, unit] of metrics) {
       const config = limit(k, api);
       if (!config) {
@@ -103,7 +124,7 @@
         continue;
       }
       const v = s[k],
-        missing = !finite(v) || !finite(s.timestamp) || Date.now() - s.timestamp > 10000;
+        missing = !finite(v) || !validTime(s.timestamp) || Date.now() - s.timestamp > 10000;
       let state = missing
         ? "lost"
         : (config.direction === "low" ? v <= config.value : v >= config.value)
@@ -175,13 +196,17 @@
   }
   function readings(api) {
     return (api.history() || []).filter(
-      (s) => finite(s?.timestamp) && s.timestamp > 0 && s.timestamp < 8.64e15,
+      (s) => validTime(s?.timestamp),
     );
   }
   function chartData(api) {
     const all = readings(api);
     const end = all.at(-1)?.timestamp ?? Date.now();
-    const rows = all.filter((s) => s.timestamp >= end - minutes * 60000);
+    // After a wall-clock correction, keep the current chronological segment.
+    let first = all.length - 1;
+    while (first > 0 && all[first - 1].timestamp >= end - minutes * 60000 &&
+        all[first - 1].timestamp <= all[first].timestamp) first--;
+    const rows = all.slice(Math.max(first, 0));
     return { rows, start: Math.min(rows[0]?.timestamp ?? end, end - 15000), end };
   }
   function series(rows, k, xs, y) {
@@ -215,55 +240,79 @@
     return series(rows, k, xs, (v) => high === low ? 14 : 25 - (22 * (v - low)) / (high - low));
   }
   function cursor(data) {
-    const chart = find("chart");
-    chart.querySelectorAll(".probe,.cursor").forEach((el) => el.remove());
-    if (!finite(selectedTime) || !data) return;
+    if (!finite(selectedTime) || !data?.rows.length) {
+      graph.probe.hidden = graph.cursor.hidden = true;
+      return;
+    }
     const { rows, start, end } = data;
-    if (!rows.length) return;
     const row = rows.reduce((best, s) =>
       Math.abs(s.timestamp - selectedTime) < Math.abs(best.timestamp - selectedTime) ? s : best,
     );
     const pct = ((row.timestamp - start) / (end - start)) * 100;
-    chart.insertAdjacentHTML(
-      "beforeend",
-      `<span class="cursor" style="left:${pct}%"></span><span class="probe" style="left:${Math.min(78, Math.max(22, pct))}%">${time.format(row.timestamp)} · ${fmt(row[key], byKey.get(key)[2])}</span>`,
-    );
+    graph.probe.hidden = graph.cursor.hidden = false;
+    graph.cursor.style.left = `${pct}%`;
+    graph.probe.style.left = `${Math.min(78, Math.max(22, pct))}%`;
+    setText(graph.probe, `${time.format(row.timestamp)} · ${fmt(row[key], byKey.get(key)[2])}`);
+  }
+  const horizontal = [0, 40, 80, 120, 160];
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+  function prepareChart(chart) {
+    chart.innerHTML = `<svg viewBox="0 0 1000 160" preserveAspectRatio="none" aria-hidden="true">
+      <path class="grid-lines" d="${horizontal.map((n) => `M0 ${n}h1000`).join("")} ${ticks.map((n) => `M${1000 * n} 0v160`).join("")}" fill="none" vector-effect="non-scaling-stroke"/>
+      <path class="threshold" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>
+      <path class="trace" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      </svg>
+      ${horizontal.map((n) => `<span class="tick" style="top:${n / 1.6}%"></span>`).join("")}
+      ${ticks.map((n, i) => `<span class="stamp ${i % 2 ? "middle" : n === 0 || n === 1 ? "edge" : ""}" style="left:${n * 100}%;${n === 1 ? "transform:translateX(-100%)" : n === 0 ? "transform:none" : ""}"></span>`).join("")}
+      <span class="end-dot"></span>
+      <div class="empty"><p></p></div>
+      <span class="cursor" hidden></span><span class="probe" role="status" hidden></span>`;
+    const get = (name) => chart.querySelector("." + name);
+    return {
+      trace: get("trace"), threshold: get("threshold"), dot: get("end-dot"),
+      empty: get("empty"), probe: get("probe"), cursor: get("cursor"),
+      ticks: chart.querySelectorAll(".tick"), stamps: chart.querySelectorAll(".stamp"),
+    };
   }
   function drawChart(api, data) {
+    graph.data = data;
     const { rows, start, end } = data,
       chart = find("chart"),
       [, name, unit] = byKey.get(key);
     const { low, high, available } = bounds(rows, key),
       flag = limit(key, api);
-    find("current").textContent = fmt(api.sample()?.[key], unit);
-    find("bounds").textContent = available
+    setText(find("current"), fmt(api.sample()?.[key], unit));
+    setText(find("bounds"), available
       ? `Min. ${fmt(low, unit)}   ·   Max. ${fmt(high, unit)}`
-      : "";
+      : "");
     const norm = available ? [low, high] : [0, 1];
     if (flag && available) norm.push(flag.value);
     const min = Math.min(...norm),
       max = Math.max(...norm);
     const interval = Math.max(1, Math.ceil((max - min) / 4));
-    const base = Math.max(0, Math.floor(min - interval / 2));
+    const base = min < 0 ? Math.floor(min - interval / 2) : Math.max(0, Math.floor(min - interval / 2));
     const top = Math.max(base + 4 * interval, Math.ceil(max + interval * 0.5));
     const xs = rows.map((s) => (((s.timestamp - start) / (end - start)) * 1000).toFixed(2)),
       y = (v) => (160 * (top - v)) / (top - base);
     const d = series(rows, key, xs, y),
       last = rows.at(-1);
-    const horizontal = [0, 40, 80, 120, 160],
-      ticks = [0, 0.25, 0.5, 0.75, 1];
-    chart.innerHTML = `<svg viewBox="0 0 1000 160" preserveAspectRatio="none" aria-hidden="true">
-      <path d="${horizontal.map((n) => `M0 ${n}h1000`).join("")} ${ticks.map((n) => `M${1000 * n} 0v160`).join("")}" fill="none" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
-      ${flag && available ? `<path d="M0 ${y(flag.value)}H1000" stroke="var(--amber)" stroke-dasharray="5 6" vector-effect="non-scaling-stroke"/>` : ""}
-      <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-      </svg>
-      ${available ? horizontal.map((n) => `<span class="tick" style="top:${n / 1.6}%">${fmt(top - ((top - base) * n) / 160)}</span>`).join("") : ""}
-      ${rows.length > 1 ? ticks.map((n, i) => `<span class="stamp ${i % 2 ? "middle" : ""}" style="left:${n * 100}%;${n === 1 ? "transform:translateX(-100%)" : n === 0 ? "transform:none" : ""}">${time.format(start + (end - start) * n)}</span>`).join("") : ""}
-      ${finite(last?.[key]) ? `<span style="position:absolute;right:-4px;top:calc(${y(last[key]) / 1.6}% - 4px);border-radius:50%;width:8px;height:8px;background:var(--accent);box-shadow:0 0 0 5px var(--soft)"></span>` : ""}
-      ${!available ? '<div class="empty"><p></p></div>' : ""}`;
+    if (graph.trace.getAttribute("d") !== d) graph.trace.setAttribute("d", d);
+    const threshold = flag && available ? `M0 ${y(flag.value)}H1000` : "";
+    if (graph.threshold.getAttribute("d") !== threshold) graph.threshold.setAttribute("d", threshold);
+    graph.ticks.forEach((node, i) => {
+      if (node.hidden === available) node.hidden = !available;
+      if (available) setText(node, fmt(top - ((top - base) * horizontal[i]) / 160));
+    });
+    graph.stamps.forEach((node, i) => {
+      if (node.hidden !== (rows.length < 2)) node.hidden = rows.length < 2;
+      if (rows.length > 1) setText(node, time.format(start + (end - start) * ticks[i]));
+    });
+    const hasLast = finite(last?.[key]);
+    if (graph.dot.hidden === hasLast) graph.dot.hidden = !hasLast;
+    if (hasLast) graph.dot.style.top = `${y(last[key]) / 1.6}%`;
+    if (graph.empty.hidden !== available) graph.empty.hidden = available;
     if (!available)
-      chart.querySelector("p").textContent =
-        api.sample()?.reasons?.[key] || "En attente du premier relevé.";
+      setText(graph.empty.firstElementChild, api.sample()?.reasons?.[key] || "En attente du premier relevé.");
     chart.setAttribute(
       "aria-label",
       `${name}, ${fmt(last?.[key], unit)}. ${find("bounds").textContent}. Utiliser les flèches pour parcourir les mesures.`,
@@ -275,7 +324,14 @@
     const sample = api.sample() || {},
       data = chartData(api),
       { rows, start, end } = data;
-    const age = finite(sample.timestamp)
+    if (initialChoice) {
+      const available = metrics.find(([k]) => finite(sample[k]));
+      if (available) {
+        key = available[0];
+        initialChoice = false;
+      }
+    }
+    const age = validTime(sample.timestamp)
       ? Math.max(0, Math.round((Date.now() - sample.timestamp) / 1000))
       : null;
     find("when").textContent =
@@ -286,7 +342,9 @@
     find("export").disabled = !rows.length;
     find("metric").value = key;
     drawChart(api, data);
-    const razer = refreshedBattery || api.razer() || {},
+    const liveBattery = api.razer();
+    if (refreshedBattery && liveBattery !== refreshedBattery.source) refreshedBattery = null;
+    const razer = refreshedBattery?.reading || liveBattery || {},
       level = razer.battery;
     const valid = finite(level) && level >= 0 && level <= 100;
     setText(find("battery"), valid ? fmt(level, "%") : "—");
@@ -305,23 +363,27 @@
       ).join("");
     }
     const enabled = metrics.filter(([k]) => limit(k, api)).length;
-    find("alertStatus").textContent = breaches.size
+    setText(find("alertStatus"), breaches.size
       ? `${breaches.size} en cours`
       : enabled
         ? `${enabled} seuil${enabled > 1 ? "s" : ""} activé${enabled > 1 ? "s" : ""}`
-        : "Aucun seuil";
+        : "Aucun seuil");
     const note = find("note");
-    note.replaceChildren();
     note.classList.toggle("warn", breaches.size > 0);
-    if (!events.length)
-      note.textContent = enabled
+    const intro = !events.length
+      ? enabled
         ? "Aucun dépassement enregistré."
-        : "Choisis la cloche d’une sonde pour définir son seuil.";
-    else if (!breaches.size) note.textContent = "Historique de la session";
-    for (const e of breaches.size ? [...breaches.values()] : events.slice(0, 4)) {
-      const p = document.createElement("span");
-      p.textContent = `${e.at} · ${e.message}`;
-      note.append(p);
+        : "Choisis la cloche d’une sonde pour définir son seuil."
+      : breaches.size ? "" : "Historique de la session";
+    const entries = breaches.size ? [...breaches.values()] : events.slice(0, 4);
+    // Avoid re-announcing an unchanged live region at every telemetry tick.
+    const lines = [intro, ...entries.map((e) => `${e.at} · ${e.message}`)].filter(Boolean);
+    if (note.textContent !== lines.join("")) {
+      note.replaceChildren(...lines.map((text) => {
+        const line = document.createElement("span");
+        line.textContent = text;
+        return line;
+      }));
     }
     const fanTargets = (sample.gpu_fans || []).filter((f) => finite(f.target_rpm));
     find("gpuTargets").textContent = fanTargets.length
@@ -351,8 +413,9 @@
       setText(label, rule
         ? `${rule.direction === "low" ? "≤" : "≥"} ${fmt(rule.value)}`
         : "");
-      const title = `Alerte · ${name}${rule ? " " + fmt(rule.value, unit) : ""}`;
+      const title = `Alerte · ${name}${rule ? (rule.direction === "low" ? " ≤ " : " ≥ ") + fmt(rule.value, unit) : " en " + unit}${breaches.has(k) ? " · en cours" : ""}`;
       if (alarm.title !== title) alarm.title = title;
+      if (alarm.getAttribute("aria-label") !== title) alarm.setAttribute("aria-label", title);
       const d = trend(rows, k, xs);
       if (path.getAttribute("d") !== d) path.setAttribute("d", d);
     }
@@ -375,7 +438,10 @@
     }
   }
   window.drawMonitor = (container, api, metric) => {
-    if (byKey.has(metric)) key = metric;
+    if (byKey.has(metric)) {
+      key = metric;
+      initialChoice = false;
+    }
     if (!stats.size) readings(api).forEach(remember);
     selectedTime = null;
     refreshedBattery = null;
@@ -437,6 +503,7 @@
     }
     const choose = (k) => {
       key = k;
+      initialChoice = false;
       selectedTime = null;
       update(api);
     };
@@ -446,7 +513,10 @@
       let button = e.currentTarget;
       button.disabled = true;
       try {
-        refreshedBattery = await api.call("razer.check");
+        const source = api.razer();
+        const reading = await api.call("razer.check");
+        if (!button.isConnected || source !== api.razer()) return;
+        refreshedBattery = { source, reading };
         update(api);
       } catch {
         api.toast("Lecture USB de la batterie Razer indisponible.");
@@ -478,9 +548,10 @@
         }),
     );
     const chart = find("chart");
+    graph = prepareChart(chart);
     chart.onpointermove = (e) => {
       const rect = chart.getBoundingClientRect(),
-        data = chartData(api),
+        data = graph.data,
         { start, end } = data;
       selectedTime = start + Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * (end - start);
       cursor(data);
@@ -492,7 +563,7 @@
     chart.onkeydown = (e) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End", "Escape"].includes(e.key)) return;
       e.preventDefault();
-      const data = chartData(api), { rows } = data;
+      const data = graph.data, { rows } = data;
       if (!rows.length) return;
       const i =
         selectedTime === null ? rows.length - 1 : rows.findLastIndex((s) => s.timestamp <= selectedTime);

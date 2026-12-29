@@ -72,6 +72,62 @@ if (process.argv.includes("--bench")) {
   for (const interval of [3000, 250]) benchmark(interval);
 } else {
   const test = require("node:test");
+  test("a PC without GPU telemetry starts on an available sensor and preserves explicit choices", () => {
+    const now = Date.now();
+    const { $, window, api, tick } = fixture([]);
+    try {
+      tick({ timestamp: now - 3000, cpu_temp: 54 });
+      assert.equal($("#rcm-metric").value, "cpu_temp");
+      assert.equal($("#rcm-current").textContent, "54 °C");
+      assert.equal($("#rcm-chart .empty").hidden, true);
+      tick({ timestamp: now, cpu_temp: 55, gpu_temp: 38 });
+      assert.equal($("#rcm-metric").value, "cpu_temp");
+      window.drawMonitor($("main"), api, "liquid_temp");
+      assert.equal($("#rcm-metric").value, "liquid_temp");
+      assert.equal($("#rcm-chart .empty").hidden, false);
+      assert.equal($("#rcm-current").textContent, "—");
+    } finally { window.close(); }
+  });
+  test("120 acquisitions preserve chart, axes and unchanged status instead of repeating announcements", () => {
+    const now = Date.now();
+    const { $, window, tick } = fixture([{ timestamp: now, cpu_temp: 54 }]);
+    try {
+      const selectors = ["#rcm-chart svg", ".trace", ".stamp", ".tick", "#rcm-note span"];
+      const nodes = selectors.map($);
+      assert(nodes.every(Boolean));
+      for (let i = 1; i <= 120; i++) {
+        tick({ timestamp: now + i * 1000, cpu_temp: 54 + i % 4 });
+        selectors.forEach((s, j) => assert.equal($(s), nodes[j]));
+      }
+      assert.match($(".trace").getAttribute("d"), /^M.+L1000\.00 /);
+      assert.equal($(".end-dot").hidden, false);
+    } finally { window.close(); }
+  });
+  test("one sample delivered twice does not trigger a threshold alert", () => {
+    const now = Date.now();
+    const { $, window, tick, notices } = fixture([], { monitorAlerts: { cpu_temp: { value: 80, direction: "high" } } });
+    try {
+      tick({ timestamp: now - 3000, cpu_temp: 85 });
+      tick({ timestamp: now - 3000, cpu_temp: 85 });
+      assert.equal(notices.length, 0);
+      tick({ timestamp: now, cpu_temp: 84 });
+      assert.equal(notices.length, 1);
+      assert.match($("#rcm-cpu_temp [data-alarm]").getAttribute("aria-label"), /≥ 80 °C · en cours/);
+      assert.match($(".threshold").getAttribute("d"), /^M0 .+H1000$/);
+    } finally { window.close(); }
+  });
+  test("clock corrections and invalid timestamps cannot break the plot or project data into the future", () => {
+    const now = Date.now();
+    const { $, window, tick } = fixture([{ timestamp: now, cpu_temp: 50 }]);
+    try {
+      tick({ timestamp: now - 3600000, cpu_temp: 43 });
+      assert.equal($("#rcm-bounds").textContent, "Min. 43 °C   ·   Max. 43 °C");
+      assert.match($(".trace").getAttribute("d"), /^M1000\.00 [0-9.]+l0 0$/);
+      tick({ timestamp: 9e15, cpu_temp: 70 });
+      assert.equal($("#rcm-when").textContent, "En attente");
+      assert.equal($("#rcm-cpu_temp [data-max]").textContent, "50");
+    } finally { window.close(); }
+  });
   test("trends preserve gaps, isolated points, exact coordinates and constant values", () => {
     const now = Date.now();
     const history = [

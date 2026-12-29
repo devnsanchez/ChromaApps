@@ -1,5 +1,24 @@
 # Performances de RustCore Chroma
 
+## Moniteur de la version 0.3.17
+
+Le moniteur conserve son graphique SVG, ses axes et ses repères entre deux relevés. Le texte des alertes change uniquement quand une information évolue. L’exploration du graphique réutilise les points du tracé affiché. La sélection initiale tient compte des configurations sans sonde GPU. Une correction de l’horloge vers le passé ouvre un nouveau segment sur les courbes et préserve le relevé complet pour le CSV.
+
+Pour contrôler ces changements, la comparaison associe la révision `bae8ee8` et la 0.3.17 dans le même processus Node 24, sous Windows x64, avec jsdom 26 en mémoire. La série utilise 1 200 relevés synthétiques et cinq sondes disponibles parmi les 21. Les températures CPU et GPU, la charge CPU, la mémoire occupée et le taux de remplissage RAM sont renseignés. Les deux versions alternent en premier sur 120 mises à jour, dont 20 de chauffe. Les chemins SVG de la courbe GPU correspondent à chaque étape.
+
+| Mesure par mise à jour | 0.3.16 | 0.3.17 |
+|---|---:|---:|
+| Temps CPU moyen, intervalle de 3 s | 3,73 ms | 1,57 ms |
+| Durée médiane, intervalle de 3 s | 4,76 ms | 1,85 ms |
+| 95e / 99e centiles, intervalle de 3 s | 100,30 / 202,26 ms | 76,44 / 133,29 ms |
+| Temps CPU moyen, intervalle de 250 ms | 7,65 ms | 5,76 ms |
+| Durée médiane, intervalle de 250 ms | 8,95 ms | 5,98 ms |
+| 95e / 99e centiles, intervalle de 250 ms | 99,91 / 171,45 ms | 97,40 / 126,91 ms |
+| Remplacements du graphique sur 120 relevés par série | 120 | 0 |
+| Remplacements du statut d’alerte inchangé sur 120 relevés par série | 120 | 0 |
+
+Les autres compilations sur la machine peuvent allonger les durées. Les compteurs de remplacement sont vérifiés par `node --test tests/monitor-perf.cjs`. Le scénario `--bench` ci-dessous contrôle séparément les 21 sondes complètes. Les mesures excluent le dessin WebView2 et la communication avec le matériel. Aucune migration des préférences ou des profils n’est nécessaire entre les deux versions.
+
 ## Périmètre du 29 décembre 2026
 
 La comparaison porte sur les sources locales 0.3.14 avant optimisation et les fonctions optimisées de la 0.3.15, reprises dans la 0.3.16. La base comprenait déjà des modifications du refroidissement. Les compteurs ci-dessous portent sur les fonctions testées en isolation. La consommation totale de la version installée et les temps de rendu de WebView2 restent à mesurer.
