@@ -47,6 +47,7 @@ const RELAY_FAILED: i32 = 33;
 const KEPT: i32 = 34;
 const KEEP_FAILED: i32 = 35;
 const RESUME_FAILED: i32 = 36;
+const RELAY_WIN32: i32 = 0x10000;
 const CONTROL_RIGHTS: u32 = SERVICE_START | SERVICE_STOP | SERVICE_QUERY_CONFIG;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,6 +98,12 @@ impl Access {
 
     fn unavailable() -> Value {
         Self::Relay.annotate(Target::Asus, exit_status(Target::Asus, RELAY_FAILED))
+    }
+
+    // Redetect on every attempt. A cached relay may have been uninstalled
+    // since the last colour, including during a Gen1 follow-up.
+    fn start_allowed(self, silent: bool) -> bool {
+        !silent || self != Self::Windows
     }
 }
 
@@ -338,6 +345,18 @@ fn reply(ok: bool, active: bool, phase: &str, message: &str) -> Value {
     json!({"ok":ok,"active":active,"phase":phase,"message":message})
 }
 fn exit_status(target: Target, code: i32) -> Value {
+    if target == Target::Asus && (RELAY_WIN32..RELAY_WIN32 + 65536).contains(&code) {
+        let win32 = code - RELAY_WIN32;
+        return reply(
+            false,
+            false,
+            "error",
+            &format!(
+                "Démarrage du relais ASUS refusé (Windows {win32}). {}",
+                std::io::Error::from_raw_os_error(win32)
+            ),
+        );
+    }
     if target == Target::Asus && code == KEPT {
         return reply(
             true,
@@ -446,6 +465,9 @@ pub(crate) struct Session {
     // CAM only. An auto-reset event coalesces readings and cannot accumulate
     // credits that would keep a stalled GUI alive.
     heartbeat: Option<OwnedHandle>,
+    // The verified MSI relay already owns the watchdog. Its local supervisor
+    // needs neither a second copy of the desktop EXE nor another UAC prompt.
+    relay_result: Arc<OnceLock<i32>>,
     child: OnceLock<OwnedHandle>,
     started: OnceLock<Instant>,
 }
@@ -464,6 +486,7 @@ impl Session {
             } else {
                 None
             },
+            relay_result: Arc::new(OnceLock::new()),
             child: OnceLock::new(),
             started: OnceLock::new(),
         })
@@ -475,11 +498,18 @@ impl Session {
         if let Some(child) = self.child.get()
             && signaled(child)
         {
-            let mut code = 0;
-            if unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut code) } == 0 {
-                return exit_status(self.target, -1);
-            }
-            return exit_status(self.target, code as i32);
+            let code = if self.access == Access::Relay {
+                self.relay_result.get().copied().unwrap_or(RELAY_FAILED)
+            } else {
+                let mut exit = 0;
+                if unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut exit) } == 0 {
+                    return exit_status(self.target, -1);
+                }
+                exit as i32
+            };
+            let mut state = exit_status(self.target, code);
+            state["exitCode"] = json!(code);
+            return state;
         }
         let name = self.target.name();
         if signaled(&self.stop) {
@@ -547,6 +577,10 @@ impl Session {
         result
     }
     pub(crate) fn elevated(exe: &std::path::Path, arguments: &str) -> Result<OwnedHandle> {
+        // The cooling worker and an installation without the optional relay
+        // may both need consent on startup. Never overlap Windows prompts.
+        static PROMPT: Mutex<()> = Mutex::new(());
+        let _prompt = PROMPT.lock().unwrap_or_else(|e| e.into_inner());
         let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
         let params: Vec<u16> = arguments.encode_utf16().chain([0]).collect();
         let mut info = SHELLEXECUTEINFOW {
@@ -579,7 +613,40 @@ impl Session {
         }
         owned(info.hProcess).context("L’assistant n’a pas fourni de processus.")
     }
+    fn launch_relay(&self) -> Result<()> {
+        ensure!(self.target == Target::Asus, "Relais réservé à la tour.");
+        let parent = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, std::process::id()) })?;
+        let ready = self.ready.try_clone()?;
+        let stop = self.stop.try_clone()?;
+        let consent = self.consent.try_clone()?;
+        let keep = self
+            .keep
+            .as_ref()
+            .context("Signal de fin ASUS absent.")?
+            .try_clone()?;
+        let result = self.relay_result.clone();
+        let worker = thread::Builder::new()
+            .name("Chroma Aura".into())
+            .spawn(move || {
+                let code = if wait(&[&stop, &consent], 10_000) != WAIT_OBJECT_0 + 1 {
+                    REFUSED
+                } else if let Ok(Some(relay)) = broker::open() {
+                    relay.run(&parent, &stop, &ready, &keep)
+                } else {
+                    RELAY_FAILED
+                };
+                let _ = result.set(code);
+            })?;
+        self.child
+            .set(worker.into())
+            .map_err(|_| anyhow::anyhow!("Relais déjà lancé."))?;
+        self.authorize()
+    }
+
     fn launch(&self) -> Result<()> {
+        if self.access == Access::Relay {
+            return self.launch_relay();
+        }
         let exe = env::current_exe()?;
         let mut arguments = format!(
             "{} {} {} {} {} {}",
@@ -616,6 +683,10 @@ impl Session {
         if wait(&[child, &self.stop, &self.hello], 10_000) != WAIT_OBJECT_0 + 2 {
             bail!("L’assistant ne répond pas. Aucune suspension autorisée.");
         }
+        self.authorize()
+    }
+    fn authorize(&self) -> Result<()> {
+        let child = self.child.get().context("Assistant indisponible.")?;
         signal(&self.consent)?;
         if wait(&[child, &self.stop, &self.ready], 45_000) == WAIT_OBJECT_0 + 2 {
             let _ = self.started.set(Instant::now());
@@ -672,10 +743,22 @@ fn start(target: Target, access: Access) -> Result<Value> {
     } else {
         None
     };
-    if let Some(previous) = target.session().clone()
+    let previous = target.session().clone();
+    if let Some(previous) = previous
         && !previous.child.get().is_some_and(signaled)
     {
-        return Ok(previous.status());
+        let state = previous.status();
+        // LightingService can return just before the helper notices (one
+        // relay pulse). Wait for its actual exit, never steal another lease.
+        if target != Target::Asus
+            || !matches!(state["phase"].as_str(), Some("unavailable" | "restoring"))
+            || !previous
+                .child
+                .get()
+                .is_some_and(|child| wait(&[child], 4_000) == WAIT_OBJECT_0)
+        {
+            return Ok(state);
+        }
     }
     if target == Target::Asus {
         ensure!(
@@ -695,6 +778,9 @@ fn start(target: Target, access: Access) -> Result<Value> {
     {
         return Ok(exit_status(target, NOT_RUNNING));
     }
+    if target == Target::Asus {
+        crate::lighting::reset_board_burst();
+    }
     let lease = Arc::new(Session::new(target, access)?);
     *target.session() = Some(lease.clone());
     if let Err(e) = lease.launch() {
@@ -708,9 +794,11 @@ fn start(target: Target, access: Access) -> Result<Value> {
         }
         return Err(e);
     }
-    let state = lease.status();
+    let mut state = lease.status();
     if state["active"] != true {
         let _ = signal(&lease.stop);
+    } else if target == Target::Asus {
+        state["started"] = json!(true);
     }
     Ok(state)
 }
@@ -807,11 +895,24 @@ pub fn run(req: &Value) -> Result<Value> {
                         "Confirme la suspension temporaire de CAMService. NZXT CAM doit rester fermé. La régulation de la pompe et des ventilateurs ne sera pas modifiée.",
                 }
             );
+            let silent = match req.get("silent") {
+                None => false,
+                Some(Value::Bool(value)) if target == Target::Asus => *value,
+                _ => bail!("Option de reprise ASUS invalide."),
+            };
             let Ok(access) = Access::detect(target) else {
                 return Ok(Access::unavailable());
             };
-            let state = start(target, access)
-                .unwrap_or_else(|e| reply(false, false, "error", &format!("{e:#}")));
+            if !access.start_allowed(silent) {
+                return Ok(access.annotate(target, reply(false, false, "approvalRequired",
+                    "L’accès automatique à la tour est indisponible. Utilise Renvoyer pour demander l’accord Windows.")));
+            }
+            let result = if target == Target::Asus {
+                prepare_board(access)
+            } else {
+                start(target, access)
+            };
+            let state = result.unwrap_or_else(|e| reply(false, false, "error", &format!("{e:#}")));
             Ok(access.annotate(target, state))
         }
         Some(
@@ -846,7 +947,16 @@ pub fn run(req: &Value) -> Result<Value> {
                 };
                 signal(&lease.stop)?;
                 if let Some(child) = lease.child.get() {
-                    wait(&[child], 15_000);
+                    // The relay waits for the service to confirm restoration.
+                    // A short CLI invocation must not exit mid-restoration.
+                    wait(
+                        &[child],
+                        if lease.access == Access::Relay {
+                            110_000
+                        } else {
+                            15_000
+                        },
+                    );
                 }
             }
             Ok(lease.status())
@@ -875,6 +985,171 @@ fn parse_args(args: &[String]) -> Result<(u32, Vec<usize>)> {
         ids.push(h);
     }
     Ok((pid, ids))
+}
+
+// A CLI process cannot inspect the desktop's private session. Report only
+// whether this account can request access, without starting an assistant.
+pub(crate) fn board_access() -> Value {
+    match Access::detect(Target::Asus) {
+        Ok(access) => access.annotate(
+            Target::Asus,
+            json!({
+                "automatic": access != Access::Windows,
+            }),
+        ),
+        Err(_) => json!({"access":"unavailable","automatic":false}),
+    }
+}
+
+fn board_state() -> Result<Value> {
+    let mut check = crate::lighting::run(&json!({"action":"rgb.check","target":"board"}))?;
+    Ok(check["devices"][0].take())
+}
+
+fn verify_board(
+    mut check: impl FnMut() -> Result<Value>,
+    mut probe: impl FnMut() -> Result<Value>,
+    mut pause: impl FnMut(),
+) -> Result<(Value, Value)> {
+    // The SCM can report STOPPED well before ASUS lets go of the HID
+    // interface. Never retry a conflict with another lighting controller.
+    let deadline = Instant::now() + Duration::from_millis(4500);
+    let mut retries = 0;
+    for attempt in 0..=25 {
+        let board = check()?;
+        let other = board["conflicts"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name != "ASUS LightingService"));
+        let last = attempt == 25 || Instant::now() >= deadline;
+        if board["ready"] == true && !other {
+            match probe() {
+                Ok(topology) => {
+                    ensure!(
+                        topology["compatible"] == true,
+                        "Configuration USB de la tour incompatible avec le pilote."
+                    );
+                    return Ok((board, topology));
+                }
+                Err(e)
+                    if !last
+                        && retries < 2
+                        && e.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                            matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            )
+                        }) =>
+                {
+                    retries += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        } else if last || other {
+            bail!(
+                "{}",
+                board["message"]
+                    .as_str()
+                    .unwrap_or("Interface USB ASUS indisponible.")
+            );
+        }
+        pause();
+    }
+    unreachable!()
+}
+
+fn release_board() -> Result<()> {
+    let restored = run(&json!({"action":"direct.stop","confirm":true}))?;
+    ensure!(
+        restored["phase"] == "restored",
+        "Retour de LightingService non confirmé. {restored}"
+    );
+    Ok(())
+}
+
+// Shared by the desktop and the explicit RustPilot diagnostic. Hold the
+// transaction until the actual USB interface has answered or been returned.
+fn prepare_board(access: Access) -> Result<Value> {
+    let _operation = crate::lighting::device_lock("RGBTransaction")?;
+    let _board = crate::lighting::device_lock("RGB.Board")?;
+    let _monitor = crate::lighting::device_lock("RGB.Monitor")?;
+    let initial = board_state()?;
+    let mut lease = if initial["needsExclusive"] == true {
+        let state = start(Target::Asus, access)?;
+        if state["active"] != true {
+            return Ok(state);
+        }
+        state
+    } else {
+        ensure!(
+            initial["ready"] == true,
+            "{}",
+            initial["message"].as_str().unwrap_or("Tour indisponible.")
+        );
+        let current = run(&json!({"action":"direct.status"}))?;
+        if current["active"] == true {
+            current
+        } else {
+            reply(
+                true,
+                false,
+                "available",
+                "Accès USB libre. Aucun service à suspendre.",
+            )
+        }
+    };
+    let result = (|| -> Result<()> {
+        let since = Instant::now();
+        let (board, topology) = verify_board(board_state, crate::lighting::board_topology, || {
+            thread::sleep(Duration::from_millis(180))
+        })?;
+        lease["board"] = board;
+        lease["topology"] = topology;
+        lease["delayMs"] = json!(since.elapsed().as_millis());
+        Ok(())
+    })();
+    if let Err(e) = result {
+        if lease["started"] == true {
+            release_board().with_context(|| e.to_string())?;
+        }
+        return Err(e);
+    }
+    Ok(lease)
+}
+
+// Diagnostic explicite, sans écriture de mode ou de couleur. Le processus CLI
+// ne peut ni garder la suspension ni demander des droits administrateur.
+pub(crate) fn probe_board(req: &Value) -> Result<Value> {
+    ensure!(
+        req["target"] == "board"
+            && req["confirm"] == true
+            && req["exclusive"] == true
+            && req.as_object().is_some_and(|o| o
+                .keys()
+                .all(|k| matches!(k.as_str(), "action" | "target" | "confirm" | "exclusive"))),
+        "Confirme le diagnostic exclusif de la tour."
+    );
+    if board_state()?["ready"] == true {
+        return crate::lighting::probe(req).map_err(anyhow::Error::msg);
+    }
+    ensure!(
+        Access::detect(Target::Asus)? == Access::Relay,
+        "Relais ASUS vérifié requis."
+    );
+    let lease = prepare_board(Access::Relay)?;
+    ensure!(lease["ok"] == true, "Accès tour non obtenu. {lease}");
+    let suspended = lease["started"] == true;
+    if suspended {
+        release_board()?;
+    }
+    ensure!(
+        lease["board"]["ready"] == true && lease["topology"]["compatible"] == true,
+        "Diagnostic interrompu avant la réponse de la tour."
+    );
+    Ok(
+        json!({"ok":true,"target":"board","access":"relay","restored":suspended,
+        "message":"Configuration USB lue sans changer le mode ni la couleur.",
+        "board":lease["board"],"topology":lease["topology"],"delayMs":lease["delayMs"]}),
+    )
 }
 
 // Only the third wait handle can advance the CAM deadline. Check the elapsed
@@ -1193,6 +1468,118 @@ mod tests {
         assert_eq!(wait(&[&stop, &consent], 0), WAIT_OBJECT_0 + 1);
         drop(local);
         assert_eq!(wait(&[&stop, &consent], 0), WAIT_OBJECT_0);
+    }
+
+    #[test]
+    fn wait_for_asus_rechecks_usb_and_never_ignores_other_managers() {
+        let mut pauses = 0;
+        let mut samples = 0;
+        let (state, _) = verify_board(
+            || {
+                samples += 1;
+                Ok(match samples {
+                    1 => json!({"ready":false,"detected":false}),
+                    2..=10 => json!({"ready":false,"conflicts":["ASUS LightingService"]}),
+                    _ => json!({"ready":true,"conflicts":[]}),
+                })
+            },
+            || Ok(json!({"compatible":true})),
+            || pauses += 1,
+        )
+        .unwrap();
+        assert_eq!(pauses, 10);
+        assert_eq!(state["ready"], true);
+        assert!(
+            verify_board(
+                || Ok(json!({"ready":false,"conflicts":["OpenRGB"]})),
+                || panic!(),
+                || panic!()
+            )
+            .is_err()
+        );
+        pauses = 0;
+        assert!(verify_board(|| Ok(json!({"ready":false})), || panic!(), || pauses += 1).is_err());
+        assert_eq!(pauses, 25);
+    }
+
+    #[test]
+    fn board_retries_only_temporary_open_or_reply_errors_and_rechecks_conflicts() {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        let ready = || Ok(json!({"ready":true,"conflicts":[]}));
+        let mut sequence = [WouldBlock, TimedOut].into_iter();
+        let mut waits = 0;
+        let result = verify_board(
+            ready,
+            || match sequence.next() {
+                Some(kind) => Err(std::io::Error::from(kind).into()),
+                None => Ok(json!({"compatible":true})),
+            },
+            || waits += 1,
+        )
+        .unwrap();
+        assert_eq!(result.1["compatible"], true);
+        assert_eq!(waits, 2);
+        assert!(verify_board(ready, || Ok(json!({"compatible":false})), || panic!()).is_err());
+        let mut checks = 0;
+        let mut probes = 0;
+        assert!(
+            verify_board(
+                || {
+                    checks += 1;
+                    if checks == 1 {
+                        ready()
+                    } else {
+                        Ok(json!({"ready":false,"conflicts":["OpenRGB"]}))
+                    }
+                },
+                || {
+                    probes += 1;
+                    Err(std::io::Error::from(WouldBlock).into())
+                },
+                || {}
+            )
+            .is_err()
+        );
+        assert_eq!(probes, 1);
+        waits = 0;
+        assert!(
+            verify_board(
+                ready,
+                || Err(std::io::Error::from(TimedOut).into()),
+                || waits += 1
+            )
+            .is_err()
+        );
+        assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn diagnostic_requires_confirmation_and_cannot_select_another_service() {
+        for invalid in [
+            json!({"target":"board","exclusive":true}),
+            json!({"target":"monitor","exclusive":true,"confirm":true}),
+            json!({"target":"board","exclusive":true,"confirm":true,"service":"CAMService"}),
+            json!({"target":"board","exclusive":true,"confirm":true,"colors":{}}),
+            json!({"target":"board","exclusive":true,"confirm":"true"}),
+        ] {
+            assert!(probe_board(&invalid).is_err());
+        }
+        let error = exit_status(Target::Asus, RELAY_WIN32 + 5);
+        assert_eq!(error["active"], false);
+        assert!(error["message"].as_str().unwrap().contains("Windows 5"));
+    }
+
+    #[test]
+    fn automatic_recovery_never_prompts_windows() {
+        for access in [Access::Direct, Access::Relay, Access::Windows] {
+            assert!(access.start_allowed(false));
+            assert_eq!(access.start_allowed(true), access != Access::Windows);
+        }
+        for flag in [Value::Null, json!("true"), json!(1)] {
+            assert!(run(&json!({"action":"direct.start","confirm":true,"silent":flag})).is_err());
+        }
+        assert!(run(&json!({"action":"direct.start","silent":true})).is_err());
+        assert!(run(&json!({"action":"cam_direct.start","confirm":true,"silent":true})).is_err());
     }
 
     #[test]

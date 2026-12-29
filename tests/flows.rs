@@ -18,6 +18,7 @@ fn cli_contract() {
         "rgb.plan",
         "status",
         "cooling.catalog",
+        "cooling.diagnose",
         "devices.list",
         "profiles.list",
         "sensors",
@@ -34,6 +35,21 @@ fn cli_contract() {
     ] {
         let out = cmd(a, json!({"colors":{"keyboard":"#ffffff"}}));
         assert!(!out.status.success(), "{a}");
+    }
+}
+#[test]
+fn firmware_diagnostic_rejects_all_override_arguments_before_elevation() {
+    for args in [
+        json!({}),
+        json!({"confirm":"true"}),
+        json!({"confirm":false}),
+        json!({"confirm":true,"index":0}),
+        json!({"confirm":true,"channel":"cpu"}),
+        json!({"confirm":true,"profile":{}}),
+    ] {
+        let out = cmd("cooling.diagnose", args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Confirme le diagnostic"));
     }
 }
 #[test]

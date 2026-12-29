@@ -191,13 +191,11 @@ impl Broker {
         // A race, timeout or failed StartService grants no ownership. Only
         // the relay's own watchdog can release an ambiguous startup.
         if unsafe { StartServiceW(self.0, 0, null()) } == 0 {
-            return Err(
-                if unsafe { GetLastError() } == ERROR_SERVICE_ALREADY_RUNNING {
-                    RELAY_BUSY
-                } else {
-                    RELAY_FAILED
-                },
-            );
+            return Err(match unsafe { GetLastError() } {
+                ERROR_SERVICE_ALREADY_RUNNING => RELAY_BUSY,
+                error @ 1..=65535 => RELAY_WIN32 + error as i32,
+                _ => RELAY_FAILED,
+            });
         }
         // The PID is reliable only in RUNNING. Even if the owner closes
         // during startup, wait for that identity so we can release it safely.

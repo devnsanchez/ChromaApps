@@ -73,8 +73,10 @@ fn validate_scene(v: &Value) -> Result<()> {
 fn validate_settings(v: &Value) -> Result<()> {
     ensure!(v["version"] == 1, "Format de sauvegarde non reconnu");
     ensure!(
-        v.get("closeToTray").is_none_or(Value::is_boolean),
-        "Préférence de fermeture invalide"
+        ["closeToTray", "autoTower"]
+            .iter()
+            .all(|k| v.get(*k).is_none_or(Value::is_boolean)),
+        "Préférence de lancement ou de fermeture invalide"
     );
     cooling::validate_settings(&v["cooling"])?;
     if !v["scene"].is_null() {
@@ -504,9 +506,21 @@ pub fn dispatch(root: &Path, req: &Value, gui: bool) -> Result<Value> {
         "rules.active" if gui => running(req),
         "usage" if gui => Ok(usage()),
         "ambient.audio" | "ambient.screen" if gui => ambient::run(req),
+        "rgb.check" if !gui => {
+            let mut check = lighting::run(req)?;
+            check["boardAccess"] = lease::board_access();
+            Ok(check)
+        }
         "rgb.check" => lighting::run(req),
         "rgb.probe" => {
             let _guard = lighting::device_lock("RGBTransaction")?;
+            if let Some(exclusive) = req.get("exclusive") {
+                ensure!(exclusive.is_boolean(), "Option exclusive invalide.");
+                if exclusive == true {
+                    ensure!(!gui, "Diagnostic réservé à la CLI.");
+                    return lease::probe_board(req);
+                }
+            }
             lighting::probe(req).map_err(anyhow::Error::msg)
         }
         "kraken.probe" => telemetry::kraken_probe(req),
@@ -575,7 +589,12 @@ pub fn dispatch(root: &Path, req: &Value, gui: bool) -> Result<Value> {
                 Some(s) => format!("\u{feff}{s}").into_bytes(),
                 None => {
                     validate_settings(&req["value"])?;
-                    serde_json::to_vec_pretty(&req["value"])?
+                    let json = serde_json::to_vec_pretty(&req["value"])?;
+                    ensure!(
+                        json.len() < SETTINGS_LIMIT,
+                        "Export trop volumineux pour être réimporté."
+                    );
+                    json
                 }
             };
             let ext = if csv.is_some() { "csv" } else { "json" };

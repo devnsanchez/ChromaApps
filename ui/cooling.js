@@ -39,6 +39,30 @@
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(x) || 0)));
   const display = (x, unit) =>
     Number.isFinite(x) ? `${x.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} ${unit}` : "—";
+  // Sensing and fan control can legitimately use different providers.
+  // The direct probe reads the curve layout without exercising an actuator.
+  window.boardCoolingStatus = (sample, info, channel) => {
+    const cpu = display(sample.cpu_temp, "°C");
+    const sensor = sample.cpu_sensor === "TSI0" ? "TSI0"
+      : sample.cpu_sensor === "CPUTIN" ? "CPUTIN (socket)" : "";
+    const reading = !Number.isFinite(sample.cpu_temp) ? "En attente de la température CPU."
+      : sample.board_provider === "acpi" && sensor ? `CPU · ${cpu} · ${sensor} via ACPI, sans service ASUS.`
+      : sample.board_provider === "asus" ? `CPU · ${cpu} · services ASUS en secours.`
+      : `CPU · ${cpu} · origine à vérifier.`;
+    const enabled = info?.available === true && (!channel || info.channels?.includes(channel));
+    const method = info?.provider === "acpi" ? (enabled ? "Commande directe · Nuvoton via ACPI" : "Commande ACPI indisponible")
+      : info?.provider === "asus" ? (enabled ? "Commande via AsusFanControlService" : "Accès à AsusFanControlService à vérifier")
+      : "Commande de la carte mère à vérifier";
+    const direct = info?.direct;
+    const ids = ["cpu", "cha1", "cha2", "cha3", "aio"].filter(id => !channel || id === channel);
+    const compatible = ids.filter(id => Array.isArray(direct?.channels) && direct.channels.includes(id));
+    const zero = ids.some(id => sample[labels[id][2]] === 0 || (id === "cpu" && sample.cpu_opt_rpm === 0));
+    const probe = direct?.readable !== true ? direct?.message || "Lecture des courbes ACPI non confirmée."
+      : !compatible.length ? direct.reasons?.[channel] || "Aucune courbe compatible confirmée en accès direct."
+      : `Courbes Smart Fan IV lisibles · ${compatible.map(id => labels[id][1]).join(", ")}. L’envoi direct, le suivi des vitesses et le rétablissement des courbes restent à vérifier.`;
+    return {reading, method, probe,
+      zero: zero ? "Un relevé de 0 tr/min ne suffit pas à identifier une prise libre." : ""};
+  };
   const icon = (key) => {
     const shape =
       key === "kraken_pump" || key === "aio"
@@ -212,6 +236,7 @@
     const submit = (id = channel.id, continuous = false) => {
       if (sim || manual || !alive()) return;
       const key = keyOf(id), pair = key === "kraken";
+      if (pair && sample.kraken_cam_active === true) return;
       const snapshot = structuredClone(entries);
       const label = labels[id][0];
       if (pair) lastKraken = "";
@@ -219,6 +244,7 @@
         if (pair) {
           const fan = snapshot.kraken_fan?.profile ?? await model("kraken_fan");
           const pump = snapshot.kraken_pump?.profile ?? await model("kraken_pump");
+          if (sample.kraken_cam_active === true) return;
           const response = await api.call("cooling.kraken_apply", {fan, pump, live:true, confirm:true});
           lastKraken = response.message;
           if (alive() && response.sent) {
@@ -290,24 +316,24 @@
       seq++;
       render();
     };
-    const updateMethod = () => {
+    const updateMethod = (boardStatus) => {
       if (!$("#cc-method")) return;
       const onboard =
         channel.id.startsWith("kraken") &&
         p.source === "liquid" &&
         !(p.hysteresis + p.rise + p.fall + p.smoothing);
       $("#cc-method").textContent = sim ? "Simulation · commandes matérielles désactivées"
-        : onboard ? "Courbe embarquée · Kraken X2 6.2"
+        : onboard ? "USB direct · Kraken X2 · firmware 6.2 requis"
         : channel.id.startsWith("kraken") ? "Aperçu uniquement · utilise le liquide sans filtres pour programmer le Kraken"
         : channel.id === "gpu" ? "Ventilateurs NVIDIA · régulation par Chroma"
-        : "Service ASUS · régulation par Chroma";
+        : (boardStatus || window.boardCoolingStatus(sample, checks?.asus, channel.id)).method;
     };
     const active = () => session.active?.find((row) => row.channel === channel.id);
     function accept(response) {
       session = response;
       if (session.check) checks = session.check;
       if (response.connected && response.sample) {
-        sample = { ...sample, cpu_temp: null, ...response.sample };
+        sample = { ...sample, cpu_temp: null, board_provider: null, cpu_sensor: null, ...response.sample };
       }
     }
     redraw = () => {
@@ -358,7 +384,10 @@
       show("#cc-end", !!session.connected);
       const group = channel.control, info = checks?.[group];
       const pair = group === "kraken", asus = group === "asus";
-      const available = info?.available === true && (!asus || info.channels?.includes(channel.id));
+      const boardStatus = asus && window.boardCoolingStatus(sample, info, channel.id);
+      updateMethod(boardStatus);
+      const camActive = pair && sample.kraken_cam_active === true;
+      const available = !camActive && info?.available === true && (!asus || info.channels?.includes(channel.id));
       const valid = !result?.fault || result.fault === "hot";
       const readyPair = sample.firmware === "6.2" &&
         sample.liquid_temp >= 15 && sample.liquid_temp < 40 &&
@@ -375,9 +404,12 @@
       show("#cc-scan", !available || pair).disabled = locked || checking;
       $("#cc-state").textContent = sending ? "Envoi en cours…"
         : owns ? `Consigne Chroma · ${owns.duty} %`
+        : camActive ? "Lecture seule · NZXT CAM actif"
+        : !available ? "Commande à vérifier"
         : pair ? "Envoi direct · pompe et radiateur" : "Application dès modification";
-      let detail = channel.requirements;
-      if (!info) detail = connectError || "Vérification du matériel…";
+      let detail = asus ? "" : channel.requirements;
+      if (camActive) detail = "Les mesures restent accessibles. Les modifications restent sur ce PC. Quitte NZXT CAM puis actualise les accès pour régler la pompe et le radiateur dans Chroma.";
+      else if (!info) detail = connectError || "Vérification du matériel…";
       else if (!available) {
         detail = info.reasons?.[channel.id] || info.message || "Canal indisponible.";
         if (asus && !session.elevated) detail += running.length
@@ -391,16 +423,27 @@
           : channel.requirements;
       } else if (asus && !Number.isFinite(sample.cpu_temp)) detail = sample.reasons?.cpu_temp || "Température CPU nécessaire.";
       else if (!asus) detail = `${info.fans} ${info.fans === 1 ? "ventilateur" : "ventilateurs"} · minimum ${info.min} % · 100 % dès 80 °C sur le GPU.`;
-      if (pair) {
+      if (pair && !camActive) {
         const other = channel.id === "kraken_pump" ? "kraken_fan" : "kraken_pump";
         const slot = entries[other];
         const mode = slot?.profile?.fixed != null ? `${slot.profile.fixed} %` : presets[slot?.preset] || "Équilibré";
         detail += ` ${labels[other][0]} · ${mode}. Chaque changement remplace les deux courbes. Les anciennes courbes ne sont pas récupérables.`;
       } else if (asus && available) {
         const signal = info.reported_duty?.[channel.id];
-        if (!owns && Number.isFinite(signal)) detail += ` Signal ASUS à la vérification · ${signal} %.`;
+        if (!owns && Number.isFinite(signal)) detail += ` Signal à la vérification · ${signal} %.`;
         if (minimum() > 60 && channel.id !== "aio") detail += ` Minimum sur cette prise · ${minimum()} %.`;
         if (sample.cpu_temp >= 70) detail += " Protection CPU active à 100 %.";
+      }
+      if (asus) {
+        const protection = channel.id === "aio" ? "Seule une consigne de 100 % est autorisée sur AIO_PUMP."
+          : "Chroma demande au moins 60 % et atteint 100 % au plus tard à 70 °C sur le CPU.";
+        const route = info?.provider === "acpi"
+          ? "Chroma conserve Smart Fan IV et ne descend jamais sous la courbe du BIOS."
+          : info?.provider === "asus" && info.available === true
+            ? "Le service ASUS garde la commande des prises. Chroma évite les écritures ACPI concurrentes."
+            : "";
+        $("#cc-board").textContent = [route, protection, boardStatus.probe].filter(Boolean).join(" ");
+        detail = [boardStatus.reading, detail.trim(), boardStatus.zero].filter(Boolean).join(" ");
       }
       if (channel.id === "cpu") detail += ` CPU_OPT ${display(sample.cpu_opt_rpm, "tr/min")}.`;
       $("#cc-detail").textContent = detail;
@@ -425,7 +468,7 @@
             notices.delete(args.channel);
           } else accept(response);
           if (!response.connected) {
-            for (const key of ["cpu_temp", "cpu_rpm", "cpu_opt_rpm", "cha1_rpm", "cha2_rpm", "cha3_rpm", "aio_rpm"]) {
+            for (const key of ["cpu_temp", "board_provider", "cpu_sensor", "cpu_rpm", "cpu_opt_rpm", "cha1_rpm", "cha2_rpm", "cha3_rpm", "aio_rpm"]) {
               sample = { ...sample, [key]: null };
             }
             checks = null;
@@ -448,13 +491,13 @@
         "<p>Chroma demandera à Windows les droits du processus de refroidissement. Modifier un réglage en mode réel enverra directement la commande au matériel.</p>",
         "Autoriser", () => change("cooling.connect", {}, "Accès demandé. Consulte l’état de chaque canal."));
       $("#cc-end").onclick = () => api.dialog("Terminer la session ?",
-        "<p>Chroma rendra les ventilateurs NVIDIA au pilote et rétablira les courbes ASUS qu’il a remplacées. Les réglages embarqués du Kraken resteront en place.</p>",
+        "<p>Chroma rendra les ventilateurs NVIDIA au pilote et rétablira les courbes de la carte mère qu’il a remplacées. Les réglages embarqués du Kraken resteront en place.</p>",
         "Terminer la session", () => change("cooling.disconnect", {}, "Session terminée."));
       $("#cc-scan").onclick = refresh;
       $("#cc-auto").onclick = () => {
         const id = channel.id;
         api.dialog(`Libérer ${name(channel)} ?`,
-          `<p>${id === "gpu" ? "Les ventilateurs reviendront en mode automatique NVIDIA." : "Chroma rétablira la courbe ASUS relevée avant la prise de contrôle."}</p>`,
+          `<p>${id === "gpu" ? "Les ventilateurs reviendront en mode automatique NVIDIA." : "Chroma rétablira la courbe de la prise relevée avant la prise de contrôle."}</p>`,
           "Rendre le contrôle", () => change("cooling.restore", {channel:id}, "Régulation précédente rétablie."));
       };
       $("#cc-full").onclick = () => api.dialog("Kraken à pleine vitesse ?",
@@ -580,11 +623,15 @@
     };
     window.coolingTick = (m) => {
       if (alive() && p) {
+        const previousCam = sample.kraken_cam_active;
         sample = m || api.sample() || {};
         if (sample.cooling_control && !manual && !transmitting()) {
+          const disconnected = session.connected === true && sample.cooling_control.connected === false;
           session = sample.cooling_control;
           if (session.check) checks = session.check;
+          else if (disconnected && checks) checks = {...checks, asus: undefined};
         }
+        if (previousCam !== sample.kraken_cam_active && channel.control === "kraken") paintControls();
         evaluate();
       }
     };
@@ -901,7 +948,9 @@
       ${camMarkup(history)}
       ${pairing ? planMarkup() : ""}
       <div class="cc-block cc-note"><b>${pairing ? "Régulation embarquée" : "Régulation pendant la session"}</b>
-      <p>${esc(channel.requirements)} ${sim ? "Les essais sont effacés à la sortie du simulateur." : "Chaque modification est envoyée au matériel et conservée sur ce PC. Ouvrir un canal ne change pas sa vitesse."}</p>
+      ${channel.control === "asus" && !sim ? '<p id="cc-board"></p>' : ""}
+      ${pairing && !sim ? "<p>Le Kraken fonctionne par USB sans NZXT CAM. La conservation des courbes après une coupure de courant et la récupération des profils CAM ne sont pas garanties.</p>" : ""}
+      <p>${channel.control === "asus" ? "" : esc(channel.requirements)} ${sim ? "Les essais sont effacés à la sortie du simulateur." : "Lorsque le contrôle est disponible, chaque modification est envoyée au matériel et conservée sur ce PC. Ouvrir un canal ne change pas sa vitesse."}</p>
       ${pairing && cam ? `<p>Profil enregistré dans CAM · ${esc(cam.mode || "À vérifier")} / ${esc(cam.source || "À vérifier")} · courbe exacte à vérifier.</p>` : ""}
       </div></div></div>`;
       $("#cc-real").onclick = () => {

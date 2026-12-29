@@ -36,6 +36,8 @@ const passive = ["inventory", "sensors", "rgb.check", "razer.check", "display.re
     }
     // The historical fixture was recorded with the full CAM application open.
     // Simulate the standalone relay, with ASUS LightingService still running.
+    captured.sensors = { ...captured.sensors, kraken_online:true, kraken_cam_active:false,
+      cam_service_active:true, kraken_shared:true, liquid_temp:30.6, pump_rpm:2155, fan_rpm:1008 };
     captured["rgb.check"].devices = captured["rgb.check"].devices.map((d) =>
       d.id === "kraken" ? { ...d, ready: true, conflicts: [], message: "Kraken simulé" } : d,
     );

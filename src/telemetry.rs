@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use libloading::os::windows::Library;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     ffi::c_void,
     ptr::{null, null_mut},
     sync::{Mutex, OnceLock},
@@ -245,6 +246,62 @@ pub(crate) enum CamService {
     Running(u32),
 }
 
+// Only the dashboard/CLI can listen alongside CAM. Explicit probes, the
+// watchdog and thermal control keep the original exclusive contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KrakenRead {
+    Passive,
+    Exclusive,
+}
+
+const CAM_CLIENTS: [&str; 5] = [
+    "nzxt cam.exe",
+    "cam_helper.exe",
+    "nzxt_cam.exe",
+    "nzxtcam.exe",
+    "nzxt cam helper.exe",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct KrakenEnvironment {
+    service: CamService,
+    clients: [bool; CAM_CLIENTS.len()],
+}
+
+impl KrakenRead {
+    fn share_mode(self) -> u32 {
+        match self {
+            // This grants the other handles permission to keep reading and
+            // writing. Our own handle only requests GENERIC_READ.
+            Self::Passive => FILE_SHARE_READ | FILE_SHARE_WRITE,
+            Self::Exclusive => 0,
+        }
+    }
+
+    fn check_managers(self, mut names: BTreeSet<String>) -> Result<[bool; CAM_CLIENTS.len()]> {
+        ensure!(!names.is_empty(), "Liste des gestionnaires indisponible.");
+        let clients = CAM_CLIENTS.map(|name| names.remove(name));
+        // Never allow firmware updaters, installers, elevation helpers or
+        // competing controllers, including during a shared observation.
+        ensure!(
+            names.is_empty() || crate::lease::cam_clear(&names),
+            "Mise à jour, accès avancé ou autre gestionnaire détecté. Lecture Kraken suspendue."
+        );
+        ensure!(
+            self == Self::Passive || !clients.contains(&true),
+            "Accès exclusif au Kraken indisponible tant que NZXT CAM est actif."
+        );
+        Ok(clients)
+    }
+
+    fn environment(self) -> Result<KrakenEnvironment> {
+        Ok(KrakenEnvironment {
+            service: service_identity()?,
+            clients: self.check_managers(crate::lighting::processes()?)?,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct KrakenLease {
     path: Vec<u16>,
@@ -321,6 +378,8 @@ impl Watch {
         ));
         value["kraken_watching"] = json!(matches!(self.state, WatchState::Watching(_)));
         value["kraken_watch_message"] = json!(match &self.state {
+            WatchState::Automatic if value["kraken_cam_active"] == true =>
+                "Lecture USB partagée avec NZXT CAM.",
             WatchState::Automatic => "Lecture USB automatique du Kraken.",
             WatchState::Starting => "Vérification de la lecture exclusive…",
             WatchState::Watching(_) =>
@@ -342,6 +401,12 @@ impl Watch {
         );
         let starting = matches!(self.state, WatchState::Starting);
         let checked = observation.and_then(|(value, next)| {
+            if starting || matches!(self.state, WatchState::Watching(_)) {
+                ensure!(
+                    value["exclusive"] == true,
+                    "Le suivi du Kraken exige une mesure exclusive."
+                );
+            }
             if let WatchState::Watching(old) = &self.state {
                 old.validate_next(&next)?
             }
@@ -394,7 +459,7 @@ pub fn kraken_watch(req: &Value) -> Result<Value> {
         );
         watch.change(WatchState::Starting)
     };
-    let result = checked_observation(None);
+    let result = checked_observation(KrakenRead::Exclusive, None);
     watch_state().complete(generation, result)
 }
 
@@ -406,12 +471,18 @@ pub fn kraken_unwatch() -> Value {
     result
 }
 
-fn kraken() -> Result<Value> {
+fn kraken(mode: KrakenRead) -> Result<Value> {
     let (generation, state) = {
         let w = watch_state();
         (w.generation, w.state.clone())
     };
-    let result = checked_observation(state.previous()?);
+    let previous = state.previous()?;
+    let mode = if previous.is_some() {
+        KrakenRead::Exclusive
+    } else {
+        mode
+    };
+    let result = checked_observation(mode, previous);
     watch_state().complete(generation, result)
 }
 
@@ -452,24 +523,6 @@ pub(crate) fn service_identity() -> Result<CamService> {
     }
 }
 
-fn probe_available(names: &std::collections::BTreeSet<String>) -> Result<()> {
-    ensure!(
-        crate::inventory::CAM_EXES
-            .into_iter()
-            .chain([
-                "liquidctl.exe",
-                "fancontrol.exe",
-                "openrgb.exe",
-                "signalrgb.exe",
-                "signalrgbcore.exe",
-                "whirlwindfx.exe"
-            ])
-            .all(|n| !names.contains(n)),
-        "CAM, un auxiliaire, un programme de mise à jour ou un autre gestionnaire est actif. Lecture refusée."
-    );
-    Ok(())
-}
-
 /// One confirmed observation, never used by polling or lighting. The service
 /// alone may remain online. A sharing violation is final, with no fallback.
 pub fn kraken_probe(req: &Value) -> Result<Value> {
@@ -477,46 +530,51 @@ pub fn kraken_probe(req: &Value) -> Result<Value> {
         req["confirm"] == true,
         "Confirmer le relevé ponctuel du Kraken."
     );
-    checked_observation(None).map(|(result, _)| result)
+    checked_observation(KrakenRead::Exclusive, None).map(|(result, _)| result)
 }
 
 // All paths check the exact collection and competing managers under the
-// interprocess lock. CAMService alone may stay active if the exclusive read
-// succeeds. A hotplug, service transition or newly active CAM invalidates it.
-fn checked_observation(previous: Option<&KrakenLease>) -> Result<(Value, KrakenLease)> {
+// interprocess lock. Hotplug, a service transition or a change in CAM's
+// active components invalidate the observation, even for passive telemetry.
+fn checked_observation(
+    mode: KrakenRead,
+    previous: Option<&KrakenLease>,
+) -> Result<(Value, KrakenLease)> {
     let _guard = crate::lighting::kraken_lock()?;
-    let service = service_identity()?;
     let path = kraken_path()?;
-    probe_available(&crate::lighting::processes()?)?;
+    let before = mode.environment()?;
     if let Some(previous) = previous {
-        previous.validate(&path, service, unsafe { GetTickCount64() })?;
+        previous.validate(&path, before.service, unsafe { GetTickCount64() })?;
     }
-    let observation = read_status(&path)?;
+    let observation = read_status(&path, mode)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    probe_available(&crate::lighting::processes()?)?;
     ensure!(
         path == kraken_path()?,
-        "État de CAMService ou identité du Kraken modifié pendant le relevé."
+        "Identité du Kraken modifiée pendant le relevé."
     );
-    finish_observation(observation, stamp, path, service, service_identity()?)
+    finish_observation(observation, stamp, path, mode, before, mode.environment()?)
 }
 
 fn finish_observation(
     mut observation: Value,
     stamp: u64,
     path: Vec<u16>,
-    service: CamService,
-    current: CamService,
+    mode: KrakenRead,
+    before: KrakenEnvironment,
+    current: KrakenEnvironment,
 ) -> Result<(Value, KrakenLease)> {
     ensure!(
-        service == current,
-        "État de CAMService modifié pendant le relevé."
+        before == current,
+        "État de CAM ou de CAMService modifié pendant le relevé."
     );
+    let service = before.service;
     observation["ok"] = json!(true);
-    observation["exclusive"] = json!(true);
+    observation["exclusive"] = json!(mode == KrakenRead::Exclusive);
+    observation["kraken_shared"] = json!(mode == KrakenRead::Passive);
+    observation["kraken_cam_active"] = json!(before.clients.contains(&true));
     observation["cam_service_active"] = json!(matches!(service, CamService::Running(_)));
     observation["hardware_write"] = json!(false);
     observation["timestamp"] = json!(stamp);
@@ -535,7 +593,7 @@ fn finish_observation(
 
 /// Read a spontaneous status report, with no initialization, feature report,
 /// control transfer, write access or change to the HID driver's input queues.
-fn read_status(path: &[u16]) -> Result<Value> {
+fn read_status(path: &[u16], mode: KrakenRead) -> Result<Value> {
     ensure!(
         path.len() > 1 && path.last() == Some(&0),
         "Chemin HID invalide."
@@ -548,7 +606,7 @@ fn read_status(path: &[u16]) -> Result<Value> {
         let h = CreateFileW(
             path.as_ptr(),
             GENERIC_READ,
-            0, // request exclusive access, including against other readers
+            mode.share_mode(),
             null(),
             OPEN_EXISTING,
             FILE_FLAG_OVERLAPPED,
@@ -556,6 +614,14 @@ fn read_status(path: &[u16]) -> Result<Value> {
         );
         if h == INVALID_HANDLE_VALUE {
             let err = GetLastError();
+            if mode == KrakenRead::Passive {
+                if err == ERROR_SHARING_VIOLATION {
+                    bail!(
+                        "Un autre logiciel réserve le Kraken en exclusivité. Lecture partagée impossible."
+                    );
+                }
+                bail!("Windows refuse la lecture USB du Kraken (erreur {err}).");
+            }
             bail!(
                 "Lecture exclusive du Kraken refusée ou interface occupée (Windows {err}). Aucun autre mode tenté."
             );
@@ -569,7 +635,9 @@ fn read_status(path: &[u16]) -> Result<Value> {
             ..Default::default()
         };
         let started = Instant::now();
-        for _ in 0..3 {
+        // CAM can cause unrelated input reports between two periodic 04s.
+        // Bound both the number of reports and the total duration, not each read.
+        for _ in 0..32 {
             let remaining = Duration::from_millis(1100)
                 .saturating_sub(started.elapsed())
                 .as_millis() as u32;
@@ -581,7 +649,7 @@ fn read_status(path: &[u16]) -> Result<Value> {
                 file.0,
                 bytes.as_mut_ptr(),
                 bytes.len() as u32,
-                &mut len,
+                null_mut(),
                 &mut op,
             ) == 0
             {
@@ -594,11 +662,11 @@ fn read_status(path: &[u16]) -> Result<Value> {
                     GetOverlappedResult(file.0, &op, &mut len, 1);
                     bail!("Aucune trame Kraken dans le délai de lecture.");
                 }
-                ensure!(
-                    GetOverlappedResult(file.0, &op, &mut len, 0) != 0,
-                    "Interruption du relevé Kraken."
-                );
             }
+            ensure!(
+                GetOverlappedResult(file.0, &op, &mut len, 0) != 0 && (len as usize) <= bytes.len(),
+                "Interruption du relevé Kraken."
+            );
             let report = &bytes[..len as usize];
             if report.first() == Some(&4) || report.starts_with(&[0, 4]) {
                 return decode_kraken(report);
@@ -648,7 +716,7 @@ pub(crate) fn decode_kraken(report: &[u8]) -> Result<Value> {
 }
 
 pub(crate) fn liquid_for_control() -> Value {
-    kraken()
+    kraken(KrakenRead::Exclusive)
         .map(|sample| sample["liquid_temp"].clone())
         .unwrap_or_default()
 }
@@ -663,7 +731,7 @@ pub fn sample() -> Value {
     } else {
         "NVML ou GPU NVIDIA indisponible."
     };
-    let reason = match kraken() {
+    let reason = match kraken(KrakenRead::Passive) {
         Ok(report) => {
             // Copy the watch flags attached to this exact reading. A new
             // session may already have started since the lock was released.
@@ -673,6 +741,8 @@ pub fn sample() -> Value {
                 "fan_rpm",
                 "firmware",
                 "cam_service_active",
+                "kraken_shared",
+                "kraken_cam_active",
                 "kraken_online",
                 "kraken_auto",
                 "kraken_watching",
@@ -686,6 +756,8 @@ pub fn sample() -> Value {
             watch_state().describe(&mut out);
             out["kraken_online"] = json!(false);
             out["cam_service_active"] = Value::Null;
+            out["kraken_shared"] = Value::Null;
+            out["kraken_cam_active"] = Value::Null;
             out["kraken_watch_message"] = json!(e.to_string());
             e.to_string()
         }
@@ -771,17 +843,99 @@ mod tests {
         // Early rejection only, never opens a device.
         assert!(kraken_probe(&json!({"confirm":"true"})).is_err());
         assert!(kraken_probe(&json!({})).is_err());
+        assert_eq!(KrakenRead::Exclusive.share_mode(), 0);
+        for process in crate::inventory::CAM_EXES {
+            assert!(
+                KrakenRead::Exclusive
+                    .check_managers(names(&[process]))
+                    .is_err()
+            );
+        }
+        assert!(
+            KrakenRead::Exclusive
+                .check_managers(names(&["service.exe"]))
+                .is_ok()
+        );
+    }
+
+    fn names(exes: &[&str]) -> BTreeSet<String> {
+        exes.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn environment(service: CamService, exes: &[&str]) -> KrakenEnvironment {
+        KrakenEnvironment {
+            service,
+            clients: KrakenRead::Passive.check_managers(names(exes)).unwrap(),
+        }
+    }
+
+    #[test]
+    fn passive_reader_allows_cam_but_not_its_updaters_or_other_controllers() {
+        assert_eq!(
+            KrakenRead::Passive.share_mode(),
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        );
+        for client in CAM_CLIENTS {
+            let active = KrakenRead::Passive
+                .check_managers(names(&[client]))
+                .unwrap();
+            assert!(active.contains(&true));
+        }
+        assert!(KrakenRead::Passive.check_managers(BTreeSet::new()).is_err());
         for process in [
-            "cam_helper.exe",
-            "nzxt cam.exe",
             "cam_elevation_helper.exe",
             "firmware-update.exe",
             "rvclib-fw-updater.exe",
+            "nzxt cam update.exe",
+            "nzxtsetup.exe",
+            "uninstall nzxt cam.exe",
+            "krakendriver.exe",
             "liquidctl.exe",
+            "openrgb.exe",
+            "fancontrol.exe",
+            "signalrgbcore.exe",
         ] {
-            assert!(probe_available(&[process.to_string()].into_iter().collect()).is_err());
+            assert!(
+                KrakenRead::Passive
+                    .check_managers(names(&["nzxt cam.exe", "cam_helper.exe", process]))
+                    .is_err(),
+                "{process}"
+            );
         }
-        assert!(probe_available(&["service.exe".to_string()].into_iter().collect()).is_ok());
+    }
+
+    #[test]
+    fn passive_cam_sample_requires_stable_clients_and_cannot_arm_a_watch() {
+        let service = CamService::Running(800);
+        let clients = environment(service, &["nzxt cam.exe", "cam_helper.exe", "service.exe"]);
+        let raw = [4, 31, 4, 3, 241, 8, 107, 0, 0, 0, 0, 6, 0, 0, 2];
+        let read = |current| {
+            finish_observation(
+                decode_kraken(&raw).unwrap(),
+                10,
+                vec![1, 0],
+                KrakenRead::Passive,
+                clients,
+                current,
+            )
+        };
+        assert!(read(environment(service, &["service.exe"])).is_err());
+        assert!(read(environment(service, &["nzxt cam.exe", "service.exe"])).is_err());
+        let mut w = Watch::new();
+        let report = w.complete(w.generation, read(clients)).unwrap();
+        assert_eq!(report["hardware_write"], false);
+        assert_eq!(report["exclusive"], false);
+        assert_eq!(report["kraken_shared"], true);
+        assert_eq!(report["kraken_cam_active"], true);
+        assert_eq!(report["kraken_watching"], false);
+        assert_eq!(report["liquid_temp"], 31.4);
+        assert_eq!(report["pump_rpm"], 2155);
+        assert_eq!(report["fan_rpm"], 1009);
+        for state in [WatchState::Starting, WatchState::Watching(lease(50))] {
+            let g = w.change(state);
+            assert!(w.complete(g, read(clients)).is_err());
+            assert!(matches!(w.state, WatchState::Stopped(_)));
+        }
     }
     #[test]
     fn automatic_samples_need_no_lease_or_cam_and_recover_after_a_lost_read() {
@@ -793,12 +947,14 @@ mod tests {
             CamService::Stopped,
         ] {
             assert!(w.state.previous().unwrap().is_none());
+            let current = environment(service, &["rustcorechroma.exe"]);
             let sample = finish_observation(
                 decode_kraken(&raw).unwrap(),
                 10,
                 vec![1, 0],
-                service,
-                service,
+                KrakenRead::Passive,
+                current,
+                current,
             );
             let report = w.complete(w.generation, sample).unwrap();
             assert_eq!(report["kraken_auto"], true);
@@ -809,7 +965,8 @@ mod tests {
                 matches!(service, CamService::Running(_))
             );
             assert_eq!(report["hardware_write"], false);
-            assert_eq!(report["exclusive"], true);
+            assert_eq!(report["exclusive"], false);
+            assert_eq!(report["kraken_cam_active"], false);
             assert_eq!(report["liquid_temp"], 31.4);
             assert_eq!(report["fan_rpm"], 1009);
             assert_eq!(report["pump_rpm"], 2155);
@@ -818,8 +975,9 @@ mod tests {
                 decode_kraken(&raw).unwrap(),
                 20,
                 vec![1, 0],
-                service,
-                CamService::Running(801),
+                KrakenRead::Passive,
+                current,
+                environment(CamService::Running(801), &["rustcorechroma.exe"]),
             );
             assert!(w.complete(w.generation, lost).is_err());
             assert!(matches!(w.state, WatchState::Automatic));
@@ -844,12 +1002,14 @@ mod tests {
         assert!(w.complete(g, Err(anyhow::anyhow!("occupé"))).is_err());
         assert!(matches!(w.state, WatchState::Stopped(_)));
         let g = w.change(WatchState::Starting);
-        let report = w.complete(g, Ok((json!({"ok":true}), lease(10)))).unwrap();
+        let report = w
+            .complete(g, Ok((json!({"ok":true, "exclusive":true}), lease(10))))
+            .unwrap();
         assert_eq!(report["kraken_watching"], true);
         assert_eq!(report["kraken_auto"], false);
         assert!(!report.to_string().contains("800"));
         let report = w
-            .complete(w.generation, Ok((json!({}), lease(3010))))
+            .complete(w.generation, Ok((json!({"exclusive":true}), lease(3010))))
             .unwrap();
         assert_eq!(report["kraken_watching"], true);
     }
@@ -871,7 +1031,10 @@ mod tests {
         let mut w = Watch::new();
         for sample in samples {
             let g = w.change(WatchState::Watching(lease(500)));
-            assert!(w.complete(g, Ok((json!({}), sample))).is_err());
+            assert!(
+                w.complete(g, Ok((json!({"exclusive":true}), sample)))
+                    .is_err()
+            );
             assert!(matches!(w.state, WatchState::Stopped(_)));
         }
         let g = w.change(WatchState::Watching(lease(500)));

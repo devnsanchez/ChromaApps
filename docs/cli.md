@@ -24,14 +24,14 @@ Lance `chroma-cli.exe mcp` pour le serveur stdio. Les outils s’appellent `chro
 Le RustPilot local possède son propre adaptateur `chroma`. Commencer par `rustpilot status chroma` puis `rustpilot list chroma`. Les commandes `rustpilot chroma app.status` et `rustpilot chroma inventory` interrogent le binaire Chroma. Ses commandes `scenes.*` possèdent un stockage distinct des profils de l’éditeur. Depuis la 0.3.5, les commandes natives `razer.check` et `rgb.apply` utilisent directement les interfaces USB Razer. Les anciennes commandes intégrées `razer.current` et `razer.apply` de RustPilot restent propres au connecteur RustSynapse. Le serveur MCP de Chroma est fourni sans modification de la configuration globale.
 ## Ajouts de la version 0.2.0
 
-- `rgb.probe` nécessite `confirm:true` et `target:"board"` ou `target:"monitor"`. Il envoie des requêtes HID de configuration. Le pilote refuse les conflits et ne change ni couleur ni mode.
+- `rgb.probe` nécessite `confirm:true` et `target:"board"` ou `target:"monitor"`. Il envoie des requêtes HID de configuration. Le pilote refuse les conflits et ne change ni couleur ni mode. Avec `exclusive:true`, uniquement pour `board`, la CLI peut suspendre temporairement LightingService via le relais vérifié. Elle attend la réponse USB puis le retour du service si elle l’a suspendu. Ce diagnostic ne lance aucun dialogue Windows. La suspension interrompt les effets ASUS.
 - `kraken.probe` nécessite `confirm:true`. Il prend une lecture exclusive et ponctuelle du Kraken X2, CAM et ses auxiliaires fermés. Une erreur laisse l’appareil intact. Ne pas initialiser le contrôleur pour résoudre une erreur de lecture.
 - `rgb.apply` accepte `boardLeds:120` pour couvrir les 120 positions de la prise ARGB déclarées sur la B550-F. Sans longueur, la CLI se limite aux LED fixes. `boardGen1:true` bascule la prise en Gen1. `boardStatic:true` sélectionne la couleur fixe du firmware AR42 vérifié, sans commande de sauvegarde flash. Ces deux options sont exclusives. La voie fixe embarquée est incompatible avec une liste par LED.
 - Les commandes `direct.start`, `direct.status`, `direct.stop`, `direct.keep` et `direct.resume` restent dans l’interface de bureau. L’assistant est spécifique à LightingService. Aucun nom de service ou programme externe n’est accepté. Le champ `access` indique `relay`, `direct` ou `windows`. Seul ce dernier parcours demande l’élévation temporaire. La conservation à la fermeture attend `phase:"kept"`. La reprise après une nouvelle ouverture nécessite le relais personnel.
 
 ## Version 0.3.8
 
-- `sensors` lit les rapports spontanés du Kraken X2 compatible avec l’application CAM fermée. `kraken_online` confirme la mesure, `kraken_auto` indique le mode automatique et `kraken_watching` le suivi de session demandé manuellement. Les mesures sont `liquid_temp`, `pump_rpm`, `fan_rpm` et `firmware`. La lecture ne commande aucun moteur et ne requiert pas CAMService. En cas d’échec, consulter `reasons.liquid_temp`.
+- `sensors` lit les rapports spontanés du Kraken X2. `kraken_shared` indique l’ouverture partagée en lecture seule et `kraken_cam_active` la présence du client CAM ou de son auxiliaire, indépendamment de `cam_service_active`. `kraken_online` confirme la mesure, `kraken_auto` indique le mode automatique et `kraken_watching` le suivi de session demandé manuellement. Les mesures sont `liquid_temp`, `pump_rpm`, `fan_rpm` et `firmware`. La lecture ne commande aucun moteur et ne requiert pas CAMService. En cas d’échec, consulter `reasons.liquid_temp`.
 - `razer.check` peut maintenant lire les périphériques quand RustSynapse est ouvert et inactif. Dans ce cas, Chroma vérifie l’état déclaré via RustPilot. Le statut est vérifié de nouveau avant de fixer la couleur. Aucun profil ou réglage RustSynapse n’est écrit.
 - Pour la B550-F AR42 identifiée, la réactivation de la sortie est intégrée aux envois de couleur sur le ruban. Aucun changement de contrat pour `rgb.apply`. Voir le [guide des LED](materiel-rgb.md#relais-personnel-asus).
 
@@ -54,7 +54,17 @@ Dans le catalogue RGB, `monitor` désigne uniquement le dos de l’écran. La ve
 
 ## Accès aux contrôleurs dans la version 0.3.4
 
-Le résultat de `rgb.check` distingue désormais le service **ASUS LightingService** des applications **Aura**. Chroma propose la suspension temporaire uniquement pour un service identifié seul sur le contrôleur choisi. La vérification des droits de configuration et du binaire de CAMService est effectuée par l’assistant après consentement Windows, avant tout arrêt. Les autorisations se donnent dans l’application. Les commandes CLI ne sollicitent jamais d’élévation.
+Le résultat de `rgb.check` distingue désormais le service **ASUS LightingService** des applications **Aura**. Chroma propose la suspension temporaire uniquement pour un service identifié seul sur le contrôleur choisi. La vérification des droits de configuration et du binaire de CAMService est effectuée par l’assistant après consentement Windows, avant tout arrêt. Les autorisations se donnent dans l’application. Les commandes de gestion de l’éclairage ne sollicitent pas d’élévation.
+
+## Diagnostic thermique en lecture seule
+
+`cooling.check` fonctionne avec les droits de l’appelant. Dans la session de refroidissement, `asus.provider` donne la voie de commande et `asus.direct` donne la compatibilité déduite des seules lectures. `verified:false` signifie que la commande et la restitution n’ont pas été testées.
+
+Depuis la version 0.3.20, `cooling.diagnose` avec `{"confirm":true}` demande l’autorisation Windows pour lire la configuration de la B550-F, comparer deux mesures directes et, si disponibles, les rapprocher des sondes ASUS. Le processus de diagnostic utilise des tubes privés, accepte une seule lecture et n’initialise aucun moteur de régulation. Aucun argument de prise, registre ou courbe n’est accepté. Le connecteur RustPilot correspondant doit annoncer cette action avant usage.
+
+## Diagnostic de la tour depuis la version 0.3.18
+
+Dans la CLI et RustPilot, `rgb.check` ajoute `boardAccess`. Le champ `access` indique `relay`, `direct`, `windows` ou `unavailable`. Le champ `automatic` indique si le compte peut demander une suspension sans élévation. Ces champs décrivent les droits au moment du contrôle. La disponibilité USB immédiate reste indiquée par `devices[].ready`. La vérification ne lance aucun assistant et ne modifie aucun service.
 
 ## Éclairage en direct dans la version 0.3.7
 
@@ -62,6 +72,6 @@ La CLI native accepte `rgb.check` avec `{"target":"board"}` pour contrôler uniq
 
 L’éditeur envoie `rgb.live` dès une modification manuelle sur une zone déverrouillée. Cet appel interne est réservé à la WebView. Le sélecteur de profil rapide envoie la scène, les aperçus et les règles désarmées ne font aucun envoi. Les confirmations restent obligatoires pour les commandes externes qui écrivent sur le matériel et pour le test temporisé avec restauration.
 
-Pour la B550-F détectée avec LightingService comme seul concurrent, `rgb.check` indique `ready: false` et `needsExclusive: true`. Une demande d’écriture sur `board` renvoie `exclusiveRequired` sans envoyer de couleur. L’éditeur peut demander une autorisation Windows au premier geste, contrôler à nouveau la carte puis transmettre le dernier choix. Après un refus ou une restitution volontaire, **Renvoyer** permet un nouvel essai. La CLI ne lance aucune demande Windows. CAMService seul reste compatible avec l’éclairage Kraken si le service reste stable et que l’ouverture réussit en mode exclusif.
+Pour la B550-F détectée avec LightingService comme seul concurrent, `rgb.check` indique `ready: false` et `needsExclusive: true`. Une demande d’écriture sur `board` renvoie `exclusiveRequired` sans envoyer de couleur. À partir de la version 0.3.19, l’éditeur prépare par défaut la tour dès l’ouverture visible et attend une réponse USB compatible avant d’envoyer la première couleur demandée. Après un refus ou une restitution volontaire, **Renvoyer** permet un nouvel essai. La CLI ne lance aucune demande Windows. CAMService seul reste compatible avec l’éclairage Kraken si le service reste stable et que l’ouverture réussit en mode exclusif.
 
 `razer.check` renvoie `transport: "hid"`, un état par périphérique dans `lights`, la batterie et les derniers relevés. `rgb.apply` envoie directement une couleur fixe et contrôle la relecture. Le mode temporaire de l’éditeur est suivi d’une écriture fixe après 500 ms de repos. Les lectures des réglages fixes ne prouvent pas la couleur d’une trame temporaire.

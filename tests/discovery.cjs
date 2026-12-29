@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
+const cooling = fs.readFileSync("ui/cooling.js", "utf8");
 const source = fs.readFileSync("ui/app.js", "utf8")
   .replace("\ninit().catch(", "\nif (false) init().catch(");
 function fixture() {
@@ -12,6 +13,7 @@ function fixture() {
     matchMedia:()=>({addEventListener() {}}), paths:{}, structuredClone,
   });
   const run = script => vm.runInContext(script, context);
+  run(cooling);
   run(source);
   run("zones=[]; inv={devices:[], conflicts:[], displays:[]}; S=normalize({version:1});");
   return {run, render: code => { run(code); return nodes["#main"].innerHTML; }};
@@ -90,4 +92,27 @@ test("unknown permissions and a missing version are not reported as proof of con
   assert.match(html,/Activité inconnue/);
   assert.match(html,/RGB &lt;test&gt;/);
   assert.doesNotMatch(html,/Undetected|<test>|null/);
+});
+
+test("la migration distingue la lecture ACPI, le service de commande et les courbes non testées", () => {
+  const {run,render}=fixture();
+  run(`zones=["board","ring"];
+    const direct={readable:true, channels:["cha2","cpu"], verified:false};
+    sample={board_provider:"acpi", cpu_sensor:"TSI0", cpu_temp:48, cha2_rpm:0,
+      kraken_online:true, kraken_cam_active:true, pump_rpm:2160, fan_rpm:1000, liquid_temp:31,
+      cooling_control:{check:{asus:{available:true,provider:"asus",direct}}}};`);
+  const html=render("migration()");
+  assert.match(html,/TSI0 via ACPI.*AsusFanControlService/);
+  assert.match(html,/CHA_FAN2.*rétablissement.*à vérifier/);
+  assert.match(html,/0 tr\/min.*prise libre/);
+  assert.match(html,/NZXT CAM actif, lecture seule/);
+  assert.match(html,/sans NZXT CAM.*coupure.*pas garanties/);
+  assert.doesNotMatch(html,/À conserver pour le refroidissement/);
+  run('sample.cooling_control.check.asus.provider="acpi"');
+  assert.match(render("migration()"),/Nuvoton via ACPI/);
+  run('sample = {cpu_temp:45,kraken_online:true,cooling_control:{check:{asus:{direct:{readable:false,message:"Échec <test>"}}}}}');
+  const absent=render("migration()");
+  assert.match(absent,/origine à vérifier.*carte mère à vérifier.*Échec &lt;test&gt;/);
+  assert.match(absent,/Mesures USB du Kraken à vérifier/);
+  assert.doesNotMatch(absent,/TSI0|Nuvoton|CHA_FAN2|<test>/);
 });

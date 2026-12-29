@@ -67,12 +67,13 @@ impl Request {
     pub fn pending(&self) -> bool {
         self.valid(seconds())
             && chroma::WRITES.load(std::sync::atomic::Ordering::SeqCst) == 0
-            && !chroma::lease::in_progress()
             && !chroma::cooling::controlling()
     }
 
     pub fn consume_if_idle(&self) -> bool {
-        self.pending() && fs::remove_file(&self.file).is_ok()
+        // The editor can return an unused startup lease on a pending request.
+        // Refuse the actual exit until all helpers have finished.
+        self.pending() && !chroma::lease::in_progress() && fs::remove_file(&self.file).is_ok()
     }
 }
 

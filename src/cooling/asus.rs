@@ -52,7 +52,7 @@ impl Drop for Apartment {
     }
 }
 
-fn running(service: &str) -> Result<()> {
+fn service_state(service: &str) -> Result<bool> {
     let wide: Vec<_> = service.encode_utf16().chain([0]).collect();
     // SAFETY: local read-only handles are closed on each path.
     unsafe {
@@ -67,6 +67,11 @@ fn running(service: &str) -> Result<()> {
         let error = std::io::Error::last_os_error();
         CloseServiceHandle(scm);
         if handle.is_null() {
+            if error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST as i32)
+            {
+                return Ok(false);
+            }
             bail!("Service {service} inaccessible. {error}");
         }
         let mut status = SERVICE_STATUS::default();
@@ -74,12 +79,15 @@ fn running(service: &str) -> Result<()> {
         let error = std::io::Error::last_os_error();
         CloseServiceHandle(handle);
         ensure!(ok != 0, "État du service {service} indisponible. {error}");
-        ensure!(
-            status.dwCurrentState == SERVICE_RUNNING,
-            "Service {service} inactif."
-        );
-        Ok(())
+        match status.dwCurrentState {
+            SERVICE_RUNNING => Ok(true),
+            SERVICE_STOPPED => Ok(false),
+            _ => bail!("Service {service} en transition."),
+        }
     }
+}
+pub(super) fn service_running() -> Result<bool> {
+    service_state("AsusFanControlService")
 }
 
 struct Object(IDispatch);
@@ -97,7 +105,7 @@ impl Object {
             board.trim().eq_ignore_ascii_case(BOARD),
             "Carte mère ASUS non reconnue."
         );
-        running(name)?;
+        ensure!(service_state(name)?, "Service {name} inactif.");
         // SAFETY: fixed CLSIDs of the two ASUS out-of-process servers. No DLL
         // specified by the caller is ever loaded into the supervised process.
         let raw = unsafe {

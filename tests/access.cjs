@@ -205,7 +205,7 @@ const mockTower = `
     if (action==="direct.start") {
       requests++;
       await waiting;
-      if (refuse) return {ok:false,active:false,message:"Annulé"};
+      if (refuse) return {ok:false,active:false,access:"windows",phase:"error",message:"Annulé"};
       granted=true;
       return {ok:true,active:true};
     }
@@ -281,6 +281,248 @@ const mockAsusSent = `
     return response;
   };
 `;
+function recoveryFixture(access="relay") {
+  const f=fixture({"#dialog":{},"#modalError":{}});
+  const {run}=f;
+  run(mockAsusSent);
+  const send=run("call");
+  const session=(active,phase=active?"active":"restored")=>({access,active,phase,ok:phase!=="error"});
+  const state={starts:[],blocked:[],failures:0,lease:session(false,"idle"),onStart:null,loseSettled:false};
+  run(`(state,callStub)=>{
+    S.outputMethod="auto";
+    notify=()=>{};
+    refresh=async()=>{directSession=state.lease;};
+    directSession=state.lease;
+    call=callStub;
+  }`)(state,async(action,args)=>{
+    if(action==="direct.status") return state.lease;
+    if(action==="direct.stop") return state.lease=session(false);
+    if(action==="direct.start") {
+      state.starts.push(structuredClone(args));
+      state.onStart?.();
+      if(state.starts.length<=state.failures)
+        return state.lease={...session(false,"error"),message:"Relais temporairement indisponible"};
+      return state.lease=session(true);
+    }
+    if(action==="rgb.check" && args?.target==="board")
+      return {devices:[{id:"board",detected:true,ready:state.lease.active,needsExclusive:!state.lease.active,
+        conflicts:state.lease.active?[]:["ASUS LightingService"]}]};
+    if(action==="rgb.live" && args.colors.board) {
+      if(args.settled && state.loseSettled) {
+        state.loseSettled=false;
+        state.lease=session(false);
+      }
+      if(!state.lease.active) {
+        state.blocked.push(args.settled);
+        // Même une implémentation qui relance sans limite doit rendre la main au test.
+        const status=state.blocked.length>4?"blocked":"exclusiveRequired";
+        return {ok:false,results:[{zone:"board",ok:false,status}]};
+      }
+    }
+    return send(action,args);
+  });
+  const active=()=>run('lease=>{directSession=lease; towerAccess="active"}')(state.lease=session(true));
+  const restore=()=>run("updateAsusPanel")(state.lease=session(false));
+  return {...f,state,active,restore};
+}
+function startupFixture(access) {
+  const f = recoveryFixture(access);
+  f.run(`status.devices=[{id:"board",detected:true,needsExclusive:true,conflicts:["ASUS LightingService"]}];
+    towerStartupPending=true;`);
+  return f;
+}
+test("l’ouverture visible vérifie une seule fois la tour, puis rend le relais sans envoyer de couleur",async()=>{
+  const {run,writes,state,commands}=startupFixture("relay");
+  run("hidden=true;prepareTowerAtLaunch()");
+  assert.deepEqual(state.starts,[]);
+  await run("hidden=false;prepareTowerAtLaunch()");
+  await run("prepareTowerAtLaunch()");
+  assert.deepEqual(state.starts,[{confirm:true,silent:true}]);
+  assert.equal(run("status.devices[0].ready && directSession.active"),true);
+  await run("window.requestClose()");
+  assert.equal(state.lease.phase,"restored");
+  assert.deepEqual(commands,["quit"]);
+  assert.equal(writes.length,0);
+});
+test("une détection globale en échec ne masque pas la tour et une mise à jour peut restituer le relais inutilisé",async()=>{
+  const {run,state,writes,commands}=startupFixture("relay");
+  await run("status.devices=[];savedSettings=JSON.stringify(S);prepareTowerAtLaunch()");
+  assert.equal(state.starts.length,1);
+  assert.equal(state.lease.active,true);
+  await run("towerSent=true;window.prepareUpdate()");
+  assert.equal(state.lease.active,true);
+  await run("towerSent=false;window.prepareUpdate()");
+  assert.equal(state.lease.phase,"restored");
+  assert.deepEqual(commands,[]);
+  await run("window.prepareUpdate()");
+  assert.deepEqual(commands,["quitForUpdate"]);
+  assert.equal(writes.length,0);
+});
+test("le premier changement attend la vérification native et ne transmet que la dernière couleur",async()=>{
+  const {run,writes,state,idle}=startupFixture("relay");
+  run(`const simulatedStart=call;
+    call=async (action,args)=>{
+      if(action==="rgb.check")throw Error("La vérification native suffit");
+      const response=await simulatedStart(action,args);
+      if(action==="direct.start")return {...response,started:true,board:{id:"board",ready:true,detected:true,conflicts:[]}};
+      return response;
+    };
+    prepareTowerAtLaunch();setColor("#1424FF");setColor("#27FF00")`);
+  await idle();
+  assert.equal(state.starts.length,1);
+  assert.deepEqual(state.blocked,[]);
+  assert.deepEqual(writes.map(w=>w.colors),[{board:"#27FF00"}]);
+});
+test("l’autorisation Windows refusée au lancement ne revient pas pendant le geste suivant",async()=>{
+  const {run,writes,state,idle}=startupFixture("windows");
+  state.failures=1;
+  await run("prepareTowerAtLaunch()");
+  run('prepareTowerAtLaunch();setColor("#27FF00")');
+  await idle();
+  assert.deepEqual(state.starts,[{confirm:true}]);
+  assert.equal(run("towerAccess"),"paused");
+  assert.match(run("towerError"),/indisponible/);
+  assert.equal(writes.length,0);
+});
+test("le lancement ne suspend jamais ASUS si l’accès est désactivé, inutile ou en conflit",async()=>{
+  for(const init of ['S.autoTower=false','scene().locked=["board"]','mini=true','document.hidden=true',
+    'window.chromaSmoke=true','window.benchmark=true','aura.active=true','zones=["ring"]',
+    'status.devices[0].detected=false','status.devices[0].needsExclusive=false',
+    'status.devices[0].conflicts.push("OpenRGB")','towerAccess="paused"']) {
+    const {run,state,writes}=startupFixture("windows");
+    await run(init+";prepareTowerAtLaunch()");
+    assert.deepEqual(state.starts,[],init);
+    assert.equal(writes.length,0);
+  }
+});
+test("après expiration ASUS, le relais et les droits directs attendent le prochain geste",async()=>{
+  for(const access of ["relay","direct"]) {
+    const {run,writes,idle,state,active,restore}=recoveryFixture(access);
+    active();
+    restore();
+    await idle();
+    assert.deepEqual(state.starts,[]);
+    assert.deepEqual(state.blocked,[]);
+    assert.equal(writes.length,0);
+    run('setColor("#00FF0D")');
+    await idle();
+    assert.deepEqual(state.starts,[{confirm:true,silent:true}]);
+    assert.deepEqual(writes.map(w=>w.colors),[{board:"#00FF0D"}]);
+  }
+});
+test("une perte ASUS pendant l’envoi ou la confirmation Gen1 rejoue la dernière couleur au complet",async()=>{
+  for(const settled of [false,true]) {
+    const {run,writes,idle,state,active}=recoveryFixture();
+    active();
+    if(settled) {
+      run('S.outputMethod="gen1"');
+      state.loseSettled=true;
+    } else state.lease={...state.lease,active:false,phase:"restored"};
+    state.onStart=()=>run('setColor("#112233"); setColor("#00FF0D")');
+    run('setColor("#123456")');
+    await idle();
+    assert.deepEqual(state.blocked,[settled]);
+    assert.deepEqual(state.starts,[{confirm:true,silent:true}]);
+    assert.deepEqual(writes.map(w=>[w.colors.board,w.settled]),settled?
+      [["#123456",false],["#00FF0D",false],["#00FF0D",true]] : [["#00FF0D",false]]);
+  }
+});
+test("une erreur de relais autorise un seul nouvel essai silencieux par rafale",async()=>{
+  for(const failures of [1,3]) {
+    const {run,writes,idle,state}=recoveryFixture();
+    state.failures=failures;
+    run('setColor("#FF0000"); setColor("#112233"); setColor("#00FF0D")');
+    await idle();
+    assert.equal(state.starts.length,2);
+    assert.equal(state.starts[0].confirm,true);
+    assert.deepEqual(state.starts[1],{confirm:true,silent:true});
+    assert.deepEqual(writes.map(w=>w.colors),failures===1?[{board:"#00FF0D"}]:[]);
+    assert.equal(run('last.find(r=>r.zone==="board").ok'),failures===1);
+  }
+});
+test("un relais indisponible sur toute une rafale peut reprendre au geste suivant",async()=>{
+  const {run,writes,idle,state,active,restore}=recoveryFixture();
+  active();
+  restore();
+  state.failures=2;
+  run('setColor("#00FF0D")');
+  await idle();
+  assert.equal(state.starts.length,2);
+  assert.equal(writes.length,0);
+  run('setColor("#12CC34")');
+  await idle();
+  assert.equal(state.starts.length,3);
+  assert(state.starts.every(s=>s.silent && s.confirm));
+  assert.deepEqual(writes.map(w=>w.colors),[{board:"#12CC34"}]);
+});
+test("la reprise s’arrête si ASUS interrompt chaque confirmation Gen1",async()=>{
+  const {run,writes,idle,state,active}=recoveryFixture();
+  active();
+  state.loseSettled=true;
+  state.onStart=()=>{state.loseSettled=true;};
+  run('S.outputMethod="gen1"; setColor("#00FF0D")');
+  await idle();
+  assert.deepEqual(state.starts,[{confirm:true,silent:true}]);
+  assert.deepEqual(state.blocked,[true,true]);
+  assert.equal(writes.length,2);
+  assert.equal(run("last[0].ok"),false);
+});
+test("la reprise n’écrit pas après un verrouillage, un masquage ou une déconnexion",async()=>{
+  for(const change of ['scene().locked=["board"]','hidden=true','zones=[]','aura.active=true']){
+    const {run,writes,idle,state}=recoveryFixture();
+    state.onStart=()=>run(change);
+    run('setColor("#00FF0D")');
+    await idle();
+    assert.equal(state.starts.length,1);
+    assert.equal(state.lease.active,false);
+    assert.equal(writes.length,0);
+  }
+});
+test("un relais disparu ne déclenche pas l’accord Windows pendant une reprise",async()=>{
+  const {run,writes,idle,state,active,restore}=recoveryFixture();
+  active();
+  restore();
+  run(`
+    const forward=call;
+    let attempts=[];
+    call = async (name,args) => {
+      if(name!=="direct.start") return forward(name,args);
+      attempts.push(args);
+      return {ok:false,active:false,access:"windows",phase:"approvalRequired"};
+    };
+    setColor("#00FF0D");
+  `);
+  await idle();
+  run('setColor("#FFFFFF")');
+  await idle();
+  assert.equal(run("attempts.length"),1);
+  assert.equal(run("attempts[0].silent"),true);
+  assert.equal(writes.length,0);
+  assert.equal(state.lease.active,false);
+});
+test("rendre la main à ASUS empêche la reprise même après un retour de visibilité",async()=>{
+  const {run,writes,idle,state,active}=recoveryFixture();
+  active();
+  await run(`
+    let release;
+    dialog=(title,body,label,accept)=>{release=accept;};
+    leaseDialog();
+    release();
+  `);
+  run(`
+    paintSetup=checkSetup=resumeDashboard=()=>{};
+    readRazer=async()=>false;
+    window.visibility(false); window.visibility(true);
+    setColor("#00FF0D");
+  `);
+  await idle();
+  assert.deepEqual(state.starts,[]);
+  assert.equal(writes.length,0);
+  await run('action("resend")');
+  await idle();
+  assert.equal(state.starts.length,1);
+  assert.deepEqual(writes.map(w=>w.colors),[{board:"#00FF0D"}]);
+});
 test("Gen1 renvoie seulement la dernière couleur au repos et annule la reprise en cas de verrou",async()=>{
   const {run,writes,idle}=fixture();
   run(mockAsusSent);
@@ -343,6 +585,71 @@ test("les sondes du Kraken s’affichent sans consentement et sans dépendre de 
   }
   assert.deepEqual(calls, []);
   assert.deepEqual(commands, []);
+});
+test("la lecture partagée du Kraken distingue le client CAM, le service et le droit d’écrire", () => {
+  const {run, calls, commands} = fixture();
+  run(`
+    inv.cam={available:true};
+    status.devices=[{id:"kraken",ready:true}];
+    sample={kraken_online:true,kraken_shared:true,kraken_cam_active:true,cam_service_active:true,
+      liquid_temp:31.2,pump_rpm:2117,fan_rpm:980};
+  `);
+  const shared = run("krakenPanel()");
+  assert.match(shared,/lecture partagée/);
+  assert.match(shared,/NZXT CAM est actif/);
+  assert.match(shared,/Liquide 31,2 °C · Pompe 2117 tr\/min · Ventilateur 980 tr\/min/);
+  assert.doesNotMatch(shared,/watchKraken|camLease|quickLight:kraken/);
+  const free = run("sample.kraken_cam_active=false; sample.cam_service_active=false; krakenPanel()");
+  assert.match(free,/lecture partagée/);
+  assert.match(free,/watchKraken/);
+  assert.match(free,/quickLight:kraken/);
+  assert.doesNotMatch(free,/NZXT CAM est actif|camLease/);
+  const service = run("sample.cam_service_active=true; status.devices[0].ready=false; krakenPanel()");
+  assert.match(service,/Suspendre CAMService/);
+  assert.doesNotMatch(service,/quickLight:kraken/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(commands, []);
+});
+test("un relevé perdu expose sa cause, sans recycler les dernières vitesses du Kraken", () => {
+  const {run} = fixture();
+  const error = run(`
+    inv.cam={available:true};
+    status.devices=[{id:"kraken",ready:true}];
+    sample={kraken_online:false, kraken_watch_message:"Lecture refusée <USB>", liquid_temp:32.7,
+      pump_rpm:2168,fan_rpm:1019};
+    krakenPanel()
+  `);
+  assert.match(error,/Lecture refusée &lt;USB&gt;/);
+  assert.doesNotMatch(error,/2168|1019|32,7|camLease|watchKraken|quickLight:kraken/);
+  const partial = run('krakenMetrics({liquid_temp:27.5,pump_rpm:0,fan_rpm:null})');
+  assert.equal(partial,"Liquide 27,5 °C · Pompe 0 tr/min · Ventilateur —");
+  const exclusive = run(`
+    camSession={phase:"active", active:true, message:"Accès temporaire"};
+    krakenPanel({kraken_online:true,kraken_watching:true,kraken_cam_active:false})
+  `);
+  assert.match(exclusive,/Suivi USB exclusif actif/);
+  assert.match(exclusive,/Relancer CAMService/);
+  assert.doesNotMatch(exclusive,/watchKraken|Suspendre CAMService/);
+});
+test("le panneau Kraken renouvelle ses commandes uniquement si la disponibilité change", () => {
+  const panel = {dataset:{}}, state = {}, reading = {};
+  const {run} = fixture({"#krakenPanel":panel, "#krakenState":state, "#krakenReading":reading});
+  run(`
+    sample={kraken_online:true,kraken_shared:true,kraken_cam_active:false,cam_service_active:true,
+      liquid_temp:31.2,pump_rpm:2117,fan_rpm:980};
+    updateKrakenPanel(sample)
+  `);
+  assert.match(panel.innerHTML,/Suspendre CAMService/);
+  panel.innerHTML = "inchangé";
+  run("sample.pump_rpm=2141; updateKrakenPanel(sample)");
+  assert.equal(panel.innerHTML,"inchangé");
+  assert.match(reading.textContent,/Pompe 2141 tr\/min/);
+  run("sample.kraken_cam_active=true; updateKrakenPanel(sample)");
+  assert.match(panel.innerHTML,/NZXT CAM est actif/);
+  assert.doesNotMatch(panel.innerHTML,/camLease|watchKraken/);
+  run('updateKrakenPanel({kraken_online:false,kraken_watch_message:"USB indisponible"})');
+  assert.match(panel.innerHTML,/USB indisponible/);
+  assert.doesNotMatch(panel.innerHTML,/2141|camLease/);
 });
 test("l’accès ASUS mémorisé ne présente pas une nouvelle demande à chaque session", () => {
   const {run, calls} = fixture();

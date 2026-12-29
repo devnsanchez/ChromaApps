@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 
 mod asus;
 mod control;
+mod firmware;
 mod gpu;
 mod kraken;
-pub use control::{connected, controlling, helper, shutdown, startup};
+pub use control::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown, startup};
 pub(crate) fn monitor(sample: &mut Value) {
     control::monitor(sample);
 }
@@ -85,7 +86,9 @@ impl Channel {
                 "Commande des ventilateurs NVIDIA en groupe. Retour au pilote en fin de session."
             }
             Self::Aio => "Pour la prise AIO_PUMP, seule une consigne à 100 % est autorisée.",
-            _ => "Service ASUS et sonde CPU requis. Minimum 60 %, puis 100 % dès 70 °C sur le CPU.",
+            _ => {
+                "Sonde CPU et courbe vérifiée requises. Minimum 60 %, puis 100 % dès 70 °C sur le CPU."
+            }
         }
     }
 }
@@ -478,6 +481,11 @@ const BOARD_KEYS: &[&str] = &[
     "aio_rpm",
 ];
 fn merge_board(out: &mut Value, data: &Value) {
+    for k in ["board_provider", "cpu_sensor"] {
+        if data[k].is_string() {
+            out[k] = data[k].clone();
+        }
+    }
     for &k in BOARD_KEYS {
         if data[k].is_number() {
             out[k] = data[k].clone();
@@ -489,7 +497,7 @@ fn merge_board(out: &mut Value, data: &Value) {
             out["reasons"][k] = if data["reasons"][k].is_string() {
                 data["reasons"][k].clone()
             } else if k == "cpu_temp" {
-                json!("Température CPU absente. Autorise l’accès ASUS dans Refroidissement.")
+                json!("Température CPU absente. Autorise l’accès avancé dans Refroidissement.")
             } else {
                 json!("Aucun retour de vitesse ASUS sur cette prise.")
             };
@@ -497,12 +505,27 @@ fn merge_board(out: &mut Value, data: &Value) {
     }
 }
 pub(crate) fn board_sample(out: &mut Value) {
+    if connected() {
+        merge_board(out, &json!({}));
+        return;
+    }
+    read_board(out, control::Provider::detect());
+}
+fn read_board(out: &mut Value, provider: control::Provider) {
+    if firmware::supported() {
+        match firmware::sample() {
+            Ok(data) => return merge_board(out, &data),
+            Err(error) if provider == control::Provider::Direct => {
+                merge_board(out, &json!({"reasons":{"cpu_temp":format!("{error:#}")}}));
+                return;
+            }
+            Err(_) => {}
+        }
+    }
     // On systems which require approval, do not ask DCOM repeatedly every
     // three seconds. The helper uses its own token after explicit consent.
     static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let data = if connected() {
-        json!({})
-    } else if let Some(message) = DENIED.get() {
+    let mut data = if let Some(message) = DENIED.get() {
         json!({"reasons":{"cpu_temp":message}})
     } else {
         asus::sample().unwrap_or_else(|e| {
@@ -513,6 +536,10 @@ pub(crate) fn board_sample(out: &mut Value) {
             json!({"reasons":{"cpu_temp":message}})
         })
     };
+    if data["cpu_temp"].is_number() {
+        data["board_provider"] = json!("asus");
+        data["cpu_sensor"] = json!("ASUS");
+    }
     merge_board(out, &data);
 }
 pub fn is_command(action: &str) -> bool {

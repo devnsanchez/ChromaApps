@@ -22,6 +22,7 @@ const ACTIONS: &[&str] = &[
     "front.menu",
     "cooling.catalog",
     "cooling.check",
+    "cooling.diagnose",
     "cooling.kraken_apply",
     "cooling.kraken_full",
     "cooling.preview",
@@ -38,6 +39,9 @@ fn dispatch(action: &str, mut req: Value) -> Result<Value> {
         bail!("Action ou objet JSON incorrect. Utilise chroma-cli list.")
     }
     req["action"] = json!(action);
+    if action == "cooling.diagnose" {
+        return chroma::cooling::diagnose(&req);
+    }
     chroma::dispatch(&chroma::root()?, &req, false)
 }
 fn mcp(req: &Value) -> Result<Value> {
@@ -50,7 +54,7 @@ fn mcp(req: &Value) -> Result<Value> {
             "name":format!("chroma_{}",action.replace('.',"_")),
             "description":format!("RustCore Chroma • {action}. Voir docs/cli.md pour les arguments. Les écritures physiques exigent confirm=true."),
             "inputSchema":{"type":"object","additionalProperties":true},
-            "annotations":{"readOnlyHint":!matches!(*action,"rgb.probe"|"kraken.probe"|"rgb.apply"|"rgb.test"|"display.set"|"front.set"|"front.menu"|"cooling.kraken_apply"|"cooling.kraken_full")}
+            "annotations":{"readOnlyHint":!matches!(*action,"rgb.probe"|"kraken.probe"|"rgb.apply"|"rgb.test"|"display.set"|"front.set"|"front.menu"|"cooling.diagnose"|"cooling.kraken_apply"|"cooling.kraken_full")}
         })).collect::<Vec<_>>()})),
         "tools/call" => {
             let p = &req["params"];
@@ -109,6 +113,9 @@ fn run() -> Result<()> {
     Ok(())
 }
 fn main() {
+    if let Some(code) = chroma::cooling::diagnostic_helper() {
+        std::process::exit(code);
+    }
     if let Err(e) = run() {
         eprintln!("{}", json!({"ok":false,"error":format!("{e:#}")}));
         std::process::exit(1)

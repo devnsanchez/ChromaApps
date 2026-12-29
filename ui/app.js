@@ -213,13 +213,29 @@ function save() {
 }
 // A confirmed update may close an idle session. Never overwrite an unsaved
 // scene, close a confirmation, or interrupt live lighting or sensor work.
-window.prepareUpdate = () => {
-  if (!ready || installingSetup || busy || liveBusy() || settling() || liveSaveTimer || moving || dlg.open || osdBusy || stream || ambient ||
-      rulesBusy || rulePermit || aura.active || directSession.active || camSession.active ||
+window.prepareUpdate = async () => {
+  if (!ready || closing || towerStartup || towerAccess === "asking" || installingSetup || busy || liveBusy() || settling() || liveSaveTimer || moving || dlg.open || osdBusy || stream || ambient ||
+      rulesBusy || rulePermit || aura.active || camSession.active ||
       sample.kraken_watching || sample.cooling_control?.active?.length || rpc.size || pendingSaves || savedSettings !== JSON.stringify(S) ||
       $("dialog[open]") || window.coolingBusy?.() ||
       ($("#leds") && ($("#leds").value !== String(S.boardLeds || "") ||
         $("#boardMethod").value !== (S.outputMethod || "auto")))) return;
+  if (directSession.active) {
+    if (!towerPrepared || towerSent) return;
+    towerPrepared = false;
+    towerAccess = "asking";
+    try {
+      directSession = await call("direct.stop", {confirm:true});
+      if (!directSession.ok || directSession.active || directSession.phase !== "restored")
+        throw Error(directSession.message || "Retour de LightingService non confirmé.");
+      towerAccess = "recover";
+    } catch (error) {
+      towerAccess = "paused";
+      notify(error.message);
+    }
+    // The next authenticated request tick rechecks all idle conditions.
+    return;
+  }
   command("quitForUpdate");
 };
 const api = {
@@ -369,34 +385,74 @@ const outputs = new Map();
 const liveBusy = () => [...outputs.values()].some(out => out.running);
 const settling = () => outputs.get("razer")?.timer || outputs.get("board")?.timer;
 let liveKeys = [];
-// Une demande Windows au premier geste sur la tour. Après un refus ou
-// une restitution volontaire, seul « Renvoyer » peut la redemander.
+// "paused" exige un choix explicite. "recover" permet seulement de
+// reprendre un envoi demandé, sans nouvelle élévation Windows.
 let towerAccess = "idle", towerSent = false, closing = false;
-async function acquireTower() {
+let towerStartup = null, towerStartupPending = false, towerPrepared = false, towerError = "";
+const automaticTower = session => ["relay", "direct"].includes(session.access);
+const canAcquireTower = () => dashboardVisible() && !closing && !aura.active && !stream &&
+  !installingSetup && zones.includes("board") && allow("board");
+// Lancement normal uniquement. Ne pas prendre la main après une restitution
+// volontaire, pendant une diffusion, ou pour une simple détection à chaud.
+function prepareTowerAtLaunch() {
+  if (!towerStartupPending || !ready || !dashboardVisible()) return;
+  towerStartupPending = false;
+  if (window.chromaSmoke || window.benchmark || S.autoTower === false ||
+      towerAccess !== "idle" || !canAcquireTower() || directSession.active) return;
+  towerStartup = (async () => {
+    let board = status.devices.find(d => d.id === "board");
+    if (!board) {
+      const check = await call("rgb.check", {target:"board"});
+      board = check.devices.find(d => d.id === "board");
+    }
+    if (!canAcquireTower() || towerAccess !== "idle" || directSession.active ||
+        !board?.detected || !board.needsExclusive || board.conflicts?.length !== 1 ||
+        board.conflicts[0] !== "ASUS LightingService") return;
+    await acquireTower(automaticTower(directSession), true);
+    towerPrepared = !!directSession.active;
+  })()
+    .catch(error => notify(error.message))
+    .finally(() => {
+      towerStartup = null;
+      previewStatus();
+      paintSetup();
+    });
+  return towerStartup;
+}
+async function acquireTower(silent = false, forColor = false) {
   if (installingSetup) throw Error("Installation ASUS en cours. Réessaie après l’installation.");
+  towerError = "";
+  towerPrepared = false;
   towerAccess = "asking";
   previewStatus();
-  const alreadyActive = !!directSession.active;
-  let started = false;
+  let started = false, retryable = automaticTower(directSession);
   try {
-    const lease = await call("direct.start", {confirm:true});
-    if (!lease.ok || !lease.active) throw Error(lease.message || "Accès ASUS indisponible.");
-    started = !alreadyActive;
+    const lease = await call("direct.start", silent ? {confirm:true, silent:true} : {confirm:true});
+    retryable = automaticTower(lease);
+    if (!lease.ok || (!lease.active && lease.phase !== "available")) {
+      directSession = lease;
+      throw Error(lease.message || "Accès ASUS indisponible.");
+    }
+    started = lease.started ?? (!!lease.active && !directSession.active);
     if (started) towerSent = false;
     directSession = lease;
     // L'interface peut être absente du premier inventaire après l'arrêt du service.
     // Ne jamais faire dépendre la prise de contrôle de la tour d'une sonde NZXT.
     for (let retries = 0; retries < 6; retries++) {
-      let board;
+      let board = lease.board;
       try {
-        const check = await call("rgb.check", {target:"board"});
-        board = check.devices.find(d => d.id === "board");
+        if (!board) {
+          const check = await call("rgb.check", {target:"board"});
+          board = check.devices.find(d => d.id === "board");
+        }
       } catch (error) {
         if (retries === 5) throw error;
       }
+      if (forColor && !canAcquireTower())
+        throw Error("Sélection ou accès à la tour modifié pendant la demande.");
       if (board?.ready && !board.conflicts?.length) {
         status.devices = [...status.devices.filter(d => d.id !== "board"), board];
-        towerAccess = "active";
+        towerAccess = lease.active ? "active" : "idle";
         if ($("#asusPanel")) $("#asusPanel").innerHTML = asusControls();
         if ($(".lightbar")) $(".lightbar").outerHTML = lightsToolbar();
         return;
@@ -406,12 +462,17 @@ async function acquireTower() {
       await new Promise(resolve => setTimeout(resolve, 150));
     }
   } catch (error) {
-    towerAccess = "paused";
+    towerError = error.message;
     if (started) {
       const restored = await call("direct.stop", {confirm:true}).catch(() => null);
       if (restored) directSession = restored;
-      if (!restored?.ok || restored.active) throw Error(error.message + " Vérifie le retour de LightingService.");
+      if (!restored?.ok || restored.active) {
+        towerAccess = "paused";
+        towerError += " Vérifie le retour de LightingService.";
+        throw Error(towerError);
+      }
     }
+    towerAccess = retryable ? "recover" : "paused";
     throw error;
   }
 }
@@ -458,7 +519,12 @@ function queueLive(colors, quick = false) {
 }
 async function drainOutput(out, settled = false) {
   out.running = true;
+  let attempts = 0;
   try {
+    if (out.id === "board" && towerStartup) {
+      await towerStartup;
+      if (!canAcquireTower()) out.pending.clear();
+    }
     while (out.pending.size) {
       const batch = [...out.pending].filter(([k]) => zones.includes(k) && allow(k) &&
         (k !== "monitor" || rearEnabled));
@@ -485,20 +551,46 @@ async function drainOutput(out, settled = false) {
         results = reply.results;
         if (!Array.isArray(results)) throw Error("Aucun résultat du contrôleur.");
         if (out.id === "board" && results.some(r => r.zone === "board" && r.status === "exclusiveRequired")) {
-          if (!settled && towerAccess === "idle" && !hidden && !aura.active && allow("board") && zones.includes("board")) {
-            await acquireTower();
-            // Conserver le choix le plus récent pendant l’autorisation. Le
-            // prochain tour de boucle revérifie présence et verrouillage.
-            if (!out.pending.has("board")) out.pending.set("board", batch[0][1]);
-            continue;
+          towerSent = false;
+          const entry = batch[0][1];
+          if (towerAccess === "paused")
+            throw Error(towerError || "ASUS contrôle la tour. Utilise Renvoyer pour réactiver son accès.");
+          if (!canAcquireTower() || towerAccess === "asking")
+            throw Error("Accès à la tour suspendu. Réessaie depuis l’éditeur.");
+          // Une deuxième perte sur la même couleur, y compris au moment de
+          // fixer le ruban, ne doit pas entretenir une boucle de reprises.
+          if (entry.recovered || attempts >= 2) {
+            towerAccess = "recover";
+            throw Error(directSession.ok === false && directSession.message ||
+              "ASUS a repris le contrôle de la tour. Vérifie le relais dans Paramètres.");
           }
-          towerAccess = "paused";
-          throw Error("La tour est contrôlée par ASUS. Utilise Renvoyer pour réactiver son accès.");
+          const recovery = settled || towerAccess !== "idle" || attempts > 0;
+          attempts++;
+          try {
+            await acquireTower(recovery || automaticTower(directSession), true);
+          } catch (error) {
+            if (towerAccess !== "recover" || attempts >= 2 || !canAcquireTower()) throw error;
+            // Une transition du service peut se terminer pendant ce délai.
+            // Repasser par rgb.live pour revérifier tous les conflits.
+            await new Promise(resolve => setTimeout(resolve, 350));
+            if (towerAccess !== "recover" || !canAcquireTower()) throw error;
+          }
+          const latest = out.pending.get("board") || entry;
+          if (recovery && towerAccess === "active") latest.recovered = true;
+          out.pending.set("board", latest);
+          // Après la reprise, la carte exige une trame complète, même si
+          // l'échec concernait seulement la confirmation Gen1 à +300 ms.
+          settled = false;
+          continue;
         }
       } catch (error) {
         results = batch.map(([zone]) => ({zone, color:colors[zone], status:"error", ok:false, message:error.message}));
       }
       for (const result of results) {
+        if (result.zone === "board" && result.ok) {
+          towerError = "";
+          towerPrepared = false;
+        }
         if (result.zone === "board" && out.id === "board" && directSession.active)
           towerSent = result.ok && result.status === "sent";
         if (result.zone === "monitor" && result.ledCount) monitorLeds = result.ledCount;
@@ -722,15 +814,17 @@ function previewStatus() {
   const towerFailed = failed.some(r => r.zone === "board");
   const state = towerAccess === "asking" ? "Accès à l’éclairage de la tour…" :
     stream ? "Diffusion active" : liveBusy() ? "Envoi en direct…" :
-    towerFailed && towerAccess === "paused" ? "Tour bloquée · Renvoyer pour réessayer" :
+    towerFailed && towerAccess === "paused" ? "Accès tour en pause · Renvoyer pour reprendre" :
+    (towerFailed || picked().includes("board")) && towerError ? towerError :
+    towerFailed && towerAccess === "recover" ? "Tour indisponible · voir le détail des envois" :
     failed.length ? failed.map(r => label(r.zone)).join(", ") + " · échec" :
     muted ? "LED éteintes" : dark ? "Luminosité à 0 %" :
-    picked().includes("board") && needsTowerAccess() ? "Tour · accord Windows au premier envoi" :
+    picked().includes("board") && needsTowerAccess() ? "Tour · accord Windows nécessaire" :
     liveKeys.includes("board") && last.some(r => r.zone === "board" && r.ok && !r.verified)
       ? "Tour · envoi USB sans relecture" :
-    liveKeys.length ? "Couleur envoyée" : "Couleurs en direct";
+    liveKeys.length ? "Couleur envoyée" : directSession.active ? "Tour prête · USB direct" : "Couleurs en direct";
   if (sync) {
-    sync.innerHTML = `<i class="dot ${dark || failed.length ? "amber" : ""}"></i>${esc(state)}`;
+    sync.innerHTML = `<i class="dot ${dark || failed.length || state === towerError ? "amber" : ""}"></i>${esc(state)}`;
     sync.title = failed.map(r => r.message).join(" ");
   }
   if (note) note.textContent = !liveBusy() && failed.length ? failed[0].message : state;
@@ -1348,6 +1442,25 @@ async function rules() {
     rulesBusy = false;
   }
 }
+function exportProfiles() {
+  const list = clone(S.profiles);
+  // Loading settings can change object key order. Preserve the order of curve points.
+  const key = value => JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]]))
+      : v);
+  const current = key(scene()), curves = key(S.cooling);
+  if (!list.some(p => key(p.scene) === current && (!S.cooling || key(p.cooling) === curves))) {
+    if (list.length >= 128)
+      throw Error("Export impossible. La scène courante et ses courbes dépasseraient la limite de 128 profils.");
+    let name = "Scène courante";
+    for (let n = 2; profileNamed(name); n++) name = "Scène courante " + n;
+    const snapshot = {name, scene: clone(scene())};
+    if (S.cooling) snapshot.cooling = clone(S.cooling);
+    list.push(snapshot);
+  }
+  return {version: 1, profiles: list};
+}
 function previewImport(arr, from) {
   const unique = arr.filter(
     (p, i) =>
@@ -1394,7 +1507,7 @@ function previewImport(arr, from) {
   );
 }
 function camProfiles() {
-  return (inv.cam.profiles || [])
+  return (inv.cam?.profiles || [])
     .filter((p) => valid(p.logo) || valid(p.ring))
     .map((p) => {
       const sc = clone(scene());
@@ -1425,6 +1538,24 @@ function asusProfiles() {
   }
   return out;
 }
+function migrationAccess(v) {
+  const info = v.cooling_control?.check?.asus;
+  const status = window.boardCoolingStatus?.(v, info);
+  const board = status ? [status.reading, status.method + ".", status.probe, status.zero].filter(Boolean).join(" ")
+    : "Mesures et commande de la carte mère à vérifier.";
+  const measured = v.kraken_online === true && [v.liquid_temp, v.pump_rpm, v.fan_rpm].every(Number.isFinite);
+  const kraken = measured ? "Liquide et vitesses lus par USB." +
+    (v.kraken_cam_active === true ? " NZXT CAM actif, lecture seule." : " Commande des courbes à vérifier séparément.")
+    : "Mesures USB du Kraken à vérifier.";
+  return {board, kraken};
+}
+function refreshMigration() {
+  const status = migrationAccess(sample);
+  for (const [id, text] of Object.entries(status)) {
+    const node = $("#migration-" + id);
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+}
 function migration() {
   const c = inv.cam || {},
     a = inv.asus || {},
@@ -1432,19 +1563,23 @@ function migration() {
   const cam = inv.conflicts.find((k) => k.id === "cam"),
     asus = inv.conflicts.find((k) => k.id === "armoury");
   const showCam = cam?.installed || c.available || zones.includes("ring");
-  const showAsus = asus?.installed || a.aura?.scenes?.length || zones.includes("board") || hasDisplay();
+  const board = zones.includes("board") || /^ROG STRIX B550-F GAMING$/i.test(inv.board?.trim() || "");
+  const showAsus = asus?.installed || a.aura?.scenes?.length || board || hasDisplay();
+  const access = migrationAccess(sample);
   main.innerHTML = `<div class="stack"><div class="spread"><h2>Gestionnaires et profils</h2>${button("refresh", "RefreshCw", "Actualiser", "small")}</div>
  ${managersPanel()}<div class="grid2">${showCam ? `<article class="pad stack"><h2>NZXT CAM <small>${esc(cam?.version)}</small></h2>
- <div class="row warn">${ic("TriangleAlert")} À conserver pour le refroidissement</div>
- <p>La page Refroidissement permet de programmer les deux courbes sur liquide du Kraken. Conserve tes profils CAM pour revenir aux réglages d’origine.</p>
+ <p class="box sm" id="migration-kraken">${esc(access.kraken)}</p>
+ <p>Chroma peut lire le Kraken X2 et programmer ses deux courbes sur liquide par USB sans NZXT CAM. La programmation exige le firmware 6.2 et l’accès exclusif. La persistance après une coupure de courant et la récupération des profils CAM ne sont pas garanties.</p>
  <div class="line"></div><h3>${esc(c.name || "Aucun profil CAM")}</h3>
  ${["logo", "ring", "all"].map((k) => `<div class="spread">${k === "all" ? "Entrée globale" : names[k]}<span class="row mono">${swatch(c[k])}${esc(c[k] || "—")}</span></div>`).join("")}
  <p class="muted sm">Les zones distinctes priment dans l’aperçu. La valeur globale reste conservée à part. La priorité sur le matériel reste à confirmer.</p>
  ${["pump", "fan"].map((k) => `<div class="spread"><b>${k === "pump" ? "Pompe" : "Radiateur"}</b><small>${esc(cc[k]?.mode || "—")} · ${esc(cc[k]?.source === "Liquid" ? "Liquide" : cc[k]?.source || "—")}</small></div>`).join("")}
  ${button("cam", "Import", "Importer les couleurs fixes (" + camProfiles().length + ")") + button("nav:cooling", "Fan", "Voir les courbes")}
  </article>` : ""}${showAsus ? `<article class="pad stack"><h2>Armoury Crate <small>${esc(asus?.version)}</small></h2>
- <div class="row warn">${ic("TriangleAlert")} Autonomie à vérifier</div>
- <p>Le mode Aura dépend du service ASUS. La ventilation se règle séparément dans Refroidissement, si le service de ventilation ASUS accepte l’accès.</p>
+ ${board ? `<p class="box sm" id="migration-board">${esc(access.board)}</p>
+ <p>Si le service de ventilation ASUS contrôle les prises, Chroma évite les écritures ACPI concurrentes.</p>
+ ${button("nav:cooling", "Fan", "Voir les prises et les sondes")}` : ""}
+ <p>Le mode Aura utilise le service d’éclairage ASUS. Les appareils compatibles disposent aussi du pilotage USB direct.</p>
  <div class="line"></div><h3>Réglages récupérables</h3>
  ${(a.scenarios || []).map((r) => `<div class="spread">${esc(r.name)}<small>${esc(r.mode)}</small></div>`).join("")}
  ${(a.aura?.scenes || []).map((r) => `<div class="box"><b>${esc(r.device)} · ${esc(r.state)}</b><p class="muted sm">${r.enabled ? "Activé" : "Inactif"} · ${r.leds.length} entrées LED</p></div>`).join("") || "<small>Aucun profil Aura reconnu.</small>"}
@@ -1609,6 +1744,12 @@ async function finishLighting() {
         throw Error(state.message || "Impossible de conserver l’éclairage de la tour.");
       S.asusHeld = true;
       await save();
+    } else if (directSession.active && directSession.access === "relay") {
+      // Le superviseur local doit confirmer la restitution avant la sortie.
+      const state = await call("direct.stop", {confirm:true});
+      directSession = state;
+      if (state.phase !== "restored" || !state.ok || state.active)
+        throw Error(state.message || "Retour de LightingService non confirmé.");
     }
     command("quit");
   } finally { closing = false; }
@@ -1633,7 +1774,9 @@ function settingsPage() {
  <section class="pad stack"><h2>Application</h2><div class="spread">Thème<select id="theme">${choices({ dark: "Sombre", light: "Clair", system: "Windows" }, S.theme || "dark")}</select></div>
  ${check("startup", "Démarrer avec Windows dans la zone de notification", boot)}
  ${!startupAvailable ? "<small>Entrée de démarrage inaccessible ou utilisée par une autre installation.</small>" : ""}
- ${board ? `${check("keepLights", "Garder la couleur de la tour en quittant", S.keepLights !== false)}
+ ${board ? `${check("autoTower", "Préparer l’accès à la tour à l’ouverture", S.autoTower !== false)}
+ <small>Si ASUS contrôle la tour, Chroma suspend son service d’éclairage et vérifie la connexion USB. Aucune couleur n’est envoyée.</small>
+ ${check("keepLights", "Garder la couleur de la tour en quittant", S.keepLights !== false)}
  <small>Après un envoi direct réussi, le service d’éclairage ASUS reste en pause. Les couleurs fixes restent sur les appareils alimentés. Les animations cessent à la fermeture.</small>` : ""}
  ${check("closeToTray", "Fermer dans la zone de notification", S.closeToTray === true)}
  <small>${window.trayUnavailable ? "Icône indisponible. La croix quittera Chroma pour cette session." : "Si la croix masque Chroma, clique sur son icône pour le rouvrir. Un clic droit donne accès à Quitter."}</small>
@@ -1653,12 +1796,12 @@ function settingsPage() {
     theme();
     save();
   };
-  if (board) $("#keepLights").onchange = async (e) => {
-    const previous = S.keepLights;
-    S.keepLights = e.target.checked;
+  if (board) for (const key of ["autoTower","keepLights"]) $("#" + key).onchange = async (e) => {
+    const previous = S[key];
+    S[key] = e.target.checked;
     try { await save(); }
     catch (error) {
-      S.keepLights = previous;
+      S[key] = previous;
       e.target.checked = previous !== false;
       notify(error.message);
     }
@@ -1726,7 +1869,7 @@ function drawMeters() {
     if (value.textContent !== text) value.textContent = text;
     if (mini) continue;
     const detail = valid ? "" : k === "cpu_temp" && Number.isFinite(sample.cpu_load)
-      ? " Charge " + Math.round(sample.cpu_load) + " %" : hint.includes("CAM") ? " CAM actif" : " Indisponible";
+      ? " Charge " + Math.round(sample.cpu_load) + " %" : " Indisponible";
     if (reason.textContent !== detail) reason.textContent = detail;
     const a = recent.map(r => r[k]).filter(Number.isFinite);
     const display = a.length > 1 ? "" : "none";
@@ -1746,6 +1889,7 @@ function resumeDashboard() {
   if (mini) return;
   paint();
   if (page === "monitor") window.refreshMonitor?.(api);
+  if (page === "migration") refreshMigration();
   if (page === "cooling") window.coolingTick?.(sample);
   if (scanDeferred) pollDevices().catch(e => notify(e.message));
 }
@@ -1767,6 +1911,7 @@ window.onSample = (v) => {
     if (asusSetup?.busy && !setupBusy()) checkSetup(true);
     else paintSetup();
     if (page === "cooling") window.coolingTick?.(v);
+    if (page === "migration") refreshMigration();
   }
   window.monitorTick?.(v, api, visible);
 };
@@ -1832,6 +1977,7 @@ async function discoverRazer(products) {
 }
 
 async function refresh(checked) {
+  const previousSession = directSession;
   const [a, b, c, session, cam] = await Promise.all([
     call("inventory"),
     checked ?? call("rgb.check").catch(() => ({ devices: [] })),
@@ -1842,7 +1988,7 @@ async function refresh(checked) {
   inv = a;
   status = b;
   aura = c;
-  directSession = session;
+  if (towerAccess !== "asking" && directSession === previousSession) directSession = session;
   camSession = cam;
   zones = inv.devices.flatMap((d) => d.zones).filter((k) => Object.hasOwn(names, k) && (k !== "monitor" || rearEnabled));
   selection = selection.filter((k) => zones.includes(k));
@@ -2051,10 +2197,7 @@ async function action(key) {
       break;
     }
     case "export": {
-      const list = clone(S.profiles);
-      if (!list.some((p) => JSON.stringify(p.scene) === JSON.stringify(sc)))
-        list.push({ name: "Scène courante", scene: sc });
-      if (await call("export", { value: { version: 1, profiles: list } })) notify("Profils exportés.");
+      if (await call("export", { value: exportProfiles() })) notify("Profils exportés.");
       break;
     }
     case "cam":
@@ -2350,9 +2493,9 @@ window.visibility = (v) => {
     stopStream();
     paintSetup();
   } else {
+    prepareTowerAtLaunch();
     checkSetup(wasHidden);
     if (ready && !mini && !window.chromaSmoke && !window.benchmark && !liveBusy() && !settling()) {
-      if (towerAccess === "paused" && ["relay","direct"].includes(directSession.access)) towerAccess = "idle";
       if (Array.isArray(sample.razer_hid) && sample.razer_hid.join(",") !== razerHid)
         discoverRazer(sample.razer_hid).catch(() => {}).finally(paintSetup);
       else readRazer().then(ok => {
@@ -2375,6 +2518,7 @@ document.addEventListener("visibilitychange", () => {
   updateAnimation();
   if (document.hidden) paintSetup();
   else {
+    prepareTowerAtLaunch();
     checkSetup();
     resumeDashboard();
   }
@@ -2431,6 +2575,8 @@ async function init() {
     });
     return;
   }
+  towerStartupPending = true;
+  prepareTowerAtLaunch();
   checkSetup();
   if (Array.isArray(sample.razer_hid))
     discoverRazer(sample.razer_hid).catch(() => {}).finally(paintSetup);
@@ -2499,7 +2645,7 @@ function lightsToolbar(){
   ${camSession.active?button("camLease","Plug","Rendre à NZXT","flat small"):""}
   </div>`;
 }
-const pauseNote = "Au premier changement, Chroma suspend l’éclairage ASUS. La ventilation reste active.";
+const pauseNote = "Chroma peut suspendre le service d’éclairage ASUS. La ventilation reste active.";
 function leaseDialog(){
   dialog("Relancer le service ASUS ?", "<p>Les effets de LightingService pourront remplacer les couleurs envoyées par Chroma.</p>", "Rendre à ASUS",async()=>{
     $("#modalError").textContent="Vérification du service en cours…";
@@ -2569,41 +2715,55 @@ function quickLight(targetId) {
   if ($("#qmode")) $("#qmode").onchange = () => apply($("#qc").value.toUpperCase());
 }
 function krakenMetrics(v) {
-  if ([v.liquid_temp,v.pump_rpm,v.fan_rpm].every(Number.isFinite))
-    return `${v.liquid_temp.toLocaleString("fr-FR")} °C · Pompe ${v.pump_rpm} tr/min · Ventilateur ${v.fan_rpm} tr/min`;
-  return v.reasons?.liquid_temp || "En attente d’un relevé du liquide et des vitesses.";
+  if (v.kraken_online === false)
+    return v.kraken_watch_message || v.reasons?.liquid_temp || v.reasons?.pump_rpm || "Relevé USB indisponible.";
+  if (![v.liquid_temp, v.pump_rpm, v.fan_rpm].some(Number.isFinite))
+    return "En attente d’un relevé du liquide et des vitesses.";
+  const temperature = Number.isFinite(v.liquid_temp) ? v.liquid_temp.toLocaleString("fr-FR") + " °C" : "—";
+  const speed = rpm => Number.isFinite(rpm) ? rpm + " tr/min" : "—";
+  return `Liquide ${temperature} · Pompe ${speed(v.pump_rpm)} · Ventilateur ${speed(v.fan_rpm)}`;
 }
 function krakenState(v) {
-  if (camSession.active || camSession.phase === "error") return camSession.message;
-  if (v.kraken_online) return v.kraken_watching ? "Suivi de session actif" : "Sondes USB actives · lecture automatique";
-  return "Lecture USB automatique · nouvelle tentative au prochain relevé";
+  if (v.kraken_online === false) return "Kraken indisponible · nouvel essai au prochain relevé";
+  if (v.kraken_watching) return "Suivi USB exclusif actif";
+  if (!v.kraken_online) return "Détection des sondes USB…";
+  return v.kraken_shared ? "Sondes USB actives · lecture partagée" : "Sondes USB actives · lecture automatique";
 }
-function krakenPanel() {
-  const active = camSession.active, watch = sample.kraken_watching;
+function krakenPanel(v = sample) {
+  const active = camSession.active, watch = v.kraken_watching;
+  const transition = ["starting","restoring","unavailable"].includes(camSession.phase);
+  const available = v.kraken_online && v.kraken_cam_active === false && !transition;
+  const canStart = available && !active;
+  const showSession = active || transition || camSession.phase === "error";
+  const light = status.devices.find(d => d.id === "kraken");
   return `<h2>Kraken NZXT</h2>
-    <div class="sm ${sample.kraken_online ? "good" : "muted"}" id="krakenState">${esc(krakenState(sample))}</div>
-    <div class="box sm" id="krakenReading" role="status">${esc(krakenMetrics(sample))}</div>
-    <small>Chroma lit le liquide, la pompe et la ventilation directement sur le Kraken. NZXT CAM peut rester fermé. Les vitesses ne sont pas modifiées.</small>
-    ${button("quickLight:kraken","Droplets","Couleur du Kraken","small")}
-    <details id="krakenAdvanced" ${active || watch ? "open" : ""}><summary>Accès avancé à CAMService</summary>
-    <p class="sm muted">Ces options sont facultatives. La lecture automatique fonctionne sans suspension de service.</p>
+    <div class="sm ${v.kraken_online ? "good" : "muted"}" id="krakenState">${esc(krakenState(v))}</div>
+    <div class="box sm" id="krakenReading" role="status">${esc(krakenMetrics(v))}</div>
+    <small>${v.kraken_cam_active ? "NZXT CAM est actif. Chroma lit les sondes sans prendre le contrôle du Kraken." :
+      "Chroma relève les mesures directement en USB, sans modifier la vitesse de la pompe ni du ventilateur."}</small>
+    ${showSession && camSession.message ? `<div class="box sm ${active ? "" : "warn"}">${esc(camSession.message)}</div>` : ""}
+    ${available && light?.ready ? button("quickLight:kraken","Droplets","Couleur du Kraken","small") : ""}
+    ${active || watch || canStart ? `<details id="krakenAdvanced" ${active || watch ? "open" : ""}><summary>Accès USB avancé</summary>
+    <p class="sm muted">Le suivi exclusif vérifie la continuité de la connexion. La lecture automatique suffit pour consulter les sondes.</p>
     ${active ? "" : button("watchKraken","Activity",watch ? "Revenir au suivi automatique" : "Vérifier la continuité USB…","small")}
-    ${active || sample.cam_service_active === true || inv.cam?.available ? button("camLease","Plug",active ? "Relancer CAMService" : "Suspendre CAMService…","small") : ""}
-    </details>`;
+    ${active || (canStart && v.cam_service_active === true) ? button("camLease","Plug",active ? "Relancer CAMService" : "Suspendre CAMService…","small") : ""}
+    </details>` : ""}`;
 }
 function updateKrakenPanel(v) {
   const previous = camSession;
   if (v.cam_session) camSession = v.cam_session;
   const panel = $("#krakenPanel");
-  const changed = previous.phase !== camSession.phase;
   if (previous.active && !camSession.active)
     notify(camSession.message || "La session Kraken a pris fin.");
   if (!panel) return;
-  if (changed || panel.dataset.watch !== String(!!v.kraken_watching)) {
+  const controls = JSON.stringify([v.kraken_online, v.kraken_watching, v.kraken_cam_active, v.cam_service_active,
+    camSession.phase, camSession.active, camSession.message, status.devices.find(d => d.id === "kraken")?.ready]);
+  if (panel.dataset.controls !== controls) {
     const expanded = $("#krakenAdvanced")?.open;
-    panel.dataset.watch = String(!!v.kraken_watching);
-    panel.innerHTML = krakenPanel();
-    if (expanded) $("#krakenAdvanced").open = true;
+    panel.dataset.controls = controls;
+    panel.innerHTML = krakenPanel(v);
+    if (expanded && $("#krakenAdvanced")) $("#krakenAdvanced").open = true;
+    return;
   }
   $("#krakenState").textContent = krakenState(v);
   $("#krakenState").className = v.kraken_online ? "sm good" : "sm muted";
@@ -2689,19 +2849,22 @@ function asusControls() {
     <p>${aura.active ? "Session Aura en cours" : active ? "Contrôle par Chroma" : aura.available ? "Service Aura disponible" : "Service Aura non détecté"}</p>
     <p class="muted">${detail}</p>
     ${!active && !taken && S.asusHeld && directSession.access === "relay" && !aura.active ? button("resumeAsus", "Plug", "Rendre le contrôle à ASUS", "flat small") : ""}
-    ${directSession.phase === "error" ? `<div class="box warn" role="status">${esc(directSession.message)}</div>` : ""}
+    ${towerError || directSession.phase === "error" ? `<div class="box warn" role="status">${esc(towerError || directSession.message)}</div>` : ""}
     ${active || taken ? button("lease","Plug",active ? "Rendre le contrôle à ASUS" : "Accès exclusif…","primary") : ""}
     ${!active && aura.message ? `<div class="box warn">${esc(aura.message)}</div>` : ""}
     ${(aura.devices || []).map((d) => `<div class="spread">${esc(d.name)}<small>${esc(d.lights)} LED</small></div>`).join("")}
     ${aura.available && !active ? button("aura", "Plug", aura.active ? "Libérer la session" : "Essayer le SDK Aura…", "small") : ""}`;
 }
 function updateAsusPanel(next) {
+  // Le relevé peut précéder la réponse de direct.start ou de direct.stop.
+  if (towerAccess === "asking") return;
   const previous = directSession;
   directSession = next;
   if (previous.phase === next.phase && previous.access === next.access && !!previous.active === !!next.active) return;
   if (previous.active && !next.active && !closing) {
     towerSent = false;
-    towerAccess = "paused";
+    if (towerAccess === "paused") return;
+    towerAccess = "recover";
     stopStream();
     notify(next.message || "La session ASUS a pris fin.");
     refresh().then(() => {

@@ -124,6 +124,44 @@ pub fn helper() -> Option<i32> {
     })
 }
 
+/// Separate CLI entry point. No Engine, active profile, GPU or fan writes.
+/// The elevated child accepts one request and can only run the fixed audit.
+pub fn diagnostic_helper() -> Option<i32> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some(MODE) {
+        return None;
+    }
+    let mut used = false;
+    let result = serve(&args.collect::<Vec<_>>(), |r| {
+        if !cfg!(test) && matches!(r, Request::Check) && !used {
+            used = true;
+            match super::super::firmware::diagnose() {
+                Ok(v) => v,
+                Err(e) => json!({"ok":false,"message":format!("{e:#}"),"hardware_write":false}),
+            }
+        } else {
+            json!({"ok":false,"message":"Diagnostic en lecture seule."})
+        }
+    });
+    Some(i32::from(result.is_err()))
+}
+
+pub fn diagnose(req: &Value) -> Result<Value> {
+    ensure!(
+        req == &json!({"action":"cooling.diagnose","confirm":true}),
+        "Confirme le diagnostic en lecture seule avec droits Windows."
+    );
+    ensure!(
+        super::super::firmware::supported(),
+        "Carte mère non prise en charge."
+    );
+    let mut link = Link::open(true)?;
+    send(&mut link.input, &Request::Check)?;
+    link.replies
+        .recv_timeout(Duration::from_secs(30))
+        .context("Le diagnostic thermique ne répond plus.")
+}
+
 struct Link {
     _child: OwnedHandle,
     input: io::PipeWriter,
@@ -309,10 +347,11 @@ pub fn startup() {
             return;
         }
         // A USB-only installation does not need an administrator prompt.
-        let asus = match super::asus::probe() {
-            Ok(_) => true,
-            Err(error) => error.is::<super::asus::AccessDenied>(),
-        };
+        let asus = super::firmware::supported()
+            || match super::asus::probe() {
+                Ok(_) => true,
+                Err(error) => error.is::<super::asus::AccessDenied>(),
+            };
         if asus || super::gpu::probe().is_ok() {
             let _ = hub.prepare(|| Link::open(true));
         }

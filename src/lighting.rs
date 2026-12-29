@@ -479,8 +479,13 @@ fn query(link: &impl Link, command: u8) -> Result<Report> {
     );
     clear_replies(link)?;
     link.send(&packet([0xec, command]))?;
-    let resp = link.receive(500)?.with_context(|| {
-        format!("Aucune réponse Aura à EC {command:02X}. Vérifier Aura Sync et la liaison USB.")
+    let resp = link.receive(500)?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "Aucune réponse Aura à EC {command:02X}. Vérifier Aura Sync et la liaison USB."
+            ),
+        )
     })?;
     ensure!(
         resp[..2] == [0xec, command & 0x7f],
@@ -662,10 +667,17 @@ fn read_topology(target: Target) -> Result<Value> {
     let info = target.find(&api)?;
     let conflicts = target.conflicts(&processes()?);
     ensure!(conflicts.is_empty(), "{}", blocked_message(&conflicts));
-    let dev = info
-        .open_device(&api)
-        .map_err(|_| anyhow::anyhow!("Interface Aura occupée ou absente."))?;
+    let dev = info.open_device(&api).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Interface Aura occupée ou absente.",
+        )
+    })?;
     inspect_topology(target, &dev)
+}
+
+pub(crate) fn board_topology() -> Result<Value> {
+    read_topology(Target::Board)
 }
 
 /// Interrogation active, limitée aux paquets descriptifs du périphérique choisi.
@@ -876,6 +888,17 @@ struct BoardBurst {
     strip_mode: u8,
 }
 
+fn board_burst() -> std::sync::MutexGuard<'static, Option<BoardBurst>> {
+    static BURST: std::sync::Mutex<Option<BoardBurst>> = std::sync::Mutex::new(None);
+    BURST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ASUS peut changer les modes sans changer le chemin HID, même entre deux
+// couleurs d'un même geste. La reprise doit alors réinitialiser les canaux.
+pub(crate) fn reset_board_burst() {
+    *board_burst() = None;
+}
+
 fn board_frame(
     cache: &mut Option<BoardBurst>,
     link: &impl Link,
@@ -966,17 +989,12 @@ fn apply_device(
             scene.pixels.monitor.as_deref(),
             monitor_count,
         ),
-        Target::Board => {
-            static BURST: std::sync::Mutex<Option<BoardBurst>> = std::sync::Mutex::new(None);
-            let mut burst = BURST.lock().unwrap_or_else(|e| e.into_inner());
-            board_frame(&mut burst, &dev, info.path(), scene, live, settled)
-        }
+        Target::Board => board_frame(&mut board_burst(), &dev, info.path(), scene, live, settled),
         Target::Kraken => unreachable!(),
     }
 }
 
-fn apply(req: &Value) -> Result<Value> {
-    let scene = Scene::parse(req)?;
+fn apply(req: &Value, scene: &Scene) -> Result<Value> {
     // L'énumération HID elle-même peut omettre une interface ouverte en
     // exclusivité. Conserver le verrou depuis l'inventaire jusqu'à l'envoi.
     let _kraken = (scene.ring.is_some() || scene.logo.is_some())
@@ -1004,7 +1022,7 @@ fn apply(req: &Value) -> Result<Value> {
                 ("blocked", blocked_message(&conflicts))
             } else {
                 let live = req["action"] == "rgb.live";
-                match apply_device(target, &scene, &api, &mut monitor_count, live, live && req["settled"] == true) {
+                match apply_device(target, scene, &api, &mut monitor_count, live, live && req["settled"] == true) {
                     Ok(()) if target == Target::Board && scene.board_static =>
                         ("sent","Couleur fixe embarquée envoyée aux deux zones, sans sauvegarde. À confirmer sur la tour.".into()),
                     Ok(()) if target == Target::Board && scene.board_leds.is_none() =>
@@ -1015,6 +1033,10 @@ fn apply(req: &Value) -> Result<Value> {
             }
         };
         let ok = status == "sent";
+        // Les conflits et les échecs d'ouverture précèdent board_frame.
+        if target == Target::Board && !ok {
+            reset_board_burst();
+        }
         success &= ok;
         for &zone in zones {
             if let Some(color) = req["colors"].get(zone) {
@@ -1036,7 +1058,14 @@ fn apply(req: &Value) -> Result<Value> {
 pub fn run(req: &Value) -> Result<Value> {
     match req["action"].as_str() {
         Some("rgb.check") => check(req),
-        Some("rgb.apply" | "rgb.live") => apply(req),
+        Some("rgb.apply" | "rgb.live") => {
+            let scene = Scene::parse(req)?;
+            apply(req, &scene).inspect_err(|_| {
+                if scene.board.is_some() {
+                    reset_board_burst();
+                }
+            })
+        }
         _ => bail!("Action d’éclairage inconnue."),
     }
 }
@@ -1399,6 +1428,31 @@ mod tests {
         reports.push(packet([0xec, 0x31, 5, 0x20, 0, 120]));
         reports.push(packet([0xec, 0x31, 6, 0]));
         reports
+    }
+
+    #[test]
+    fn restored_board_restarts_gen1_even_on_the_same_hid_path() {
+        let mut scene = Scene {
+            board: Some([1, 2, 3]),
+            board_leds: Some(120),
+            board_gen1: true,
+            ..Default::default()
+        };
+        let send = |link: &Mock, scene: &Scene| {
+            board_frame(&mut board_burst(), link, c"board", scene, true, false).unwrap();
+        };
+        let first = Mock::new(&ar42_reports());
+        send(&first, &scene);
+        assert!(board_burst().is_some());
+        reset_board_burst();
+        let restored = Mock::new(&ar42_reports());
+        scene.board = Some([0, 255, 13]);
+        send(&restored, &scene);
+        reset_board_burst();
+        let sent = restored.sent.borrow();
+        assert_eq!(sent[..19], first.sent.borrow()[..19]);
+        assert_eq!(sent[18][1], 0x52);
+        assert_eq!(sent.last().unwrap()[5..8], [0, 255, 13]);
     }
 
     #[test]

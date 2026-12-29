@@ -85,6 +85,37 @@ async function test(){
   assert.equal(sends.length,0);
   await confirm();
   assert.match($("#cc-live").textContent,/920/);
+  assert.match($("#cc-method").textContent,/à vérifier/);
+  const direct = {readable:true, channels:["cha2","aio"], verified:false, reasons:{cha1:"Mode non reconnu."}};
+  const boardSample = (provider, source, sensor, rpm) => ({
+    ...sample, cpu_temp:45, cpu_sensor:sensor, board_provider:source, cha2_rpm:rpm,
+    cooling_control:{...session,check:{...checks,asus:{provider, direct, available:true,channels:["cha2","aio"]}}},
+  });
+  window.coolingTick(boardSample("asus","acpi","TSI0",0));
+  await idle();
+  assert.match($("#cc-method").textContent,/AsusFanControlService/);
+  assert.match($("#cc-detail").textContent,/TSI0 via ACPI/);
+  assert.match($("#cc-detail").textContent,/0 tr\/min.*prise libre/);
+  assert.match($("#cc-board").textContent,/évite les écritures ACPI concurrentes/);
+  assert.match($("#cc-board").textContent,/CHA_FAN2.*rétablissement.*à vérifier/);
+  window.coolingTick(boardSample("acpi","acpi","CPUTIN",920));
+  await idle();
+  assert.match($("#cc-method").textContent,/Nuvoton via ACPI/);
+  assert.match($("#cc-detail").textContent,/CPUTIN \(socket\)/);
+  assert.doesNotMatch($("#cc-detail").textContent,/prise libre/);
+  assert.match($("#cc-board").textContent,/Smart Fan IV.*BIOS.*60 %.*70 °C/);
+  await invoke('[data-cc-channel="aio"]');
+  assert.match($("#cc-board").textContent,/100 %.*AIO_PUMP/);
+  await invoke('[data-cc-channel="cha1"]');
+  assert.match($("#cc-board").textContent,/Mode non reconnu/);
+  assert($("#cc-retry").disabled);
+  await invoke('[data-cc-channel="cha2"]');
+  window.coolingTick(boardSample("asus","asus","ASUS",920));
+  await idle();
+  assert.match($("#cc-detail").textContent,/services ASUS en secours/);
+  assert.doesNotMatch($("#cc-detail").textContent,/CPUTIN/);
+  assert.equal(sends.length,1);
+  assert.equal(saved,0);
   await invoke('#cc-presets button[value="performance"]');
   assert.equal(dialog,null);
   assert.equal(sends.length,2);
@@ -134,9 +165,17 @@ async function test(){
   await invoke("#cc-end");
   await confirm();
   await invoke('[data-cc-channel="kraken_fan"]');
+  assert.match($(".cc-note").textContent,/USB sans NZXT CAM.*coupure.*pas garanties/);
   assert.match($("#cc-detail").textContent,/Pompe · Équilibré/);
   assert.match($("#cc-detail").textContent,/anciennes courbes/);
   const size=sends.length;
+  window.coolingTick({...sample,kraken_cam_active:true,cooling_control:session});
+  assert.match($("#cc-state").textContent,/Lecture seule/);
+  assert($("#cc-retry").disabled && $("#cc-full").disabled);
+  await invoke('#cc-presets button[value="performance"]');
+  await settle();
+  assert.equal(sends.length,size);
+  window.coolingTick({...sample,kraken_cam_active:false,cooling_control:session});
   await invoke("#cc-sim");
   await invoke('[data-cc-channel="kraken_pump"]');
   $("#cc-fixed").onchange({target:{checked:true}});

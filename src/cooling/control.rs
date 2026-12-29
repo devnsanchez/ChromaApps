@@ -1,7 +1,7 @@
 //! Thermal controller. One thread owns all COM objects and NVML handles.
 //! Only private, typed messages cross the anonymous pipes. No WebView data
 //! enters the sensor path. Dropping the owner breaks the connection.
-use super::{Channel, Profile, Source, asus, gpu, preview};
+use super::{Channel, Profile, Source, asus, firmware, gpu, preview};
 use crate::telemetry::{self, GpuRead};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 mod link;
 pub(super) use link::{command, monitor, refresh};
-pub use link::{connected, controlling, helper, shutdown, startup};
+pub use link::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown, startup};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,12 +45,54 @@ pub(super) fn inspect(r: Result<Value>) -> Value {
     }
 }
 pub(super) fn check() -> Value {
-    let mut asus = inspect(asus::probe());
-    asus["available"] = json!(asus["channels"].as_array().is_some_and(|v| !v.is_empty()));
-    json!({"asus":asus,"gpu":inspect(gpu::probe()),"kraken":inspect(super::kraken::probe())})
+    Provider::detect().check()
 }
 
-trait Motor {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Provider {
+    Direct,
+    Service,
+}
+impl Provider {
+    pub(super) fn detect() -> Self {
+        // A stopped or uninstalled service leaves the controller to firmware.
+        // Unknown/transitioning SCM state must not authorize a direct write.
+        Self::choose(firmware::supported(), asus::service_running())
+    }
+    fn choose(recognised: bool, service: Result<bool>) -> Self {
+        if recognised && matches!(service, Ok(false)) {
+            Self::Direct
+        } else {
+            Self::Service
+        }
+    }
+    fn check(self) -> Value {
+        let direct = if firmware::supported() && firmware::elevated() {
+            firmware::probe()
+        } else {
+            json!({"readable":false,"verified":false,"channels":[],"message":"La lecture directe requiert la B550-F et les droits Windows du moteur de refroidissement."})
+        };
+        let mut board = match self {
+            Self::Service => inspect(asus::probe()),
+            Self::Direct => {
+                let mut board = direct.clone();
+                if let Err(e) = firmware::available() {
+                    board["channels"] = json!([]);
+                    board["message"] = json!(format!("{e:#}"));
+                } else if board["readable"] != true {
+                    board["channels"] = json!([]);
+                }
+                board
+            }
+        };
+        board["provider"] = json!(if self == Self::Direct { "acpi" } else { "asus" });
+        board["available"] = json!(board["channels"].as_array().is_some_and(|v| !v.is_empty()));
+        board["direct"] = direct;
+        json!({"asus":board,"gpu":inspect(gpu::probe()),"kraken":inspect(super::kraken::probe())})
+    }
+}
+
+pub(super) trait Motor {
     fn set(&mut self, duty: u8) -> Result<u8>;
     fn restore(&mut self) -> Result<()>;
 }
@@ -133,6 +175,7 @@ impl Active {
 struct Engine {
     slots: Vec<Active>,
     warnings: Vec<String>,
+    provider: Option<Provider>,
 }
 impl Engine {
     fn stop(&mut self, channel: Channel) -> Result<()> {
@@ -220,10 +263,17 @@ impl Engine {
     }
     fn handle(&mut self, request: Request) -> Value {
         let mut sample = json!({});
+        if matches!(request, Request::Check) && !self.slots.iter().any(|v| board(v.profile.channel))
+        {
+            self.provider = Some(Provider::detect());
+        }
+        let provider = self.provider;
         // Never delay an explicit release for a sensor read.
         if !matches!(request, Request::Restore(_) | Request::Stop) {
             let started = Instant::now();
-            super::board_sample(&mut sample);
+            if let Some(provider) = provider {
+                super::read_board(&mut sample, provider);
+            }
             if self
                 .slots
                 .iter()
@@ -247,7 +297,7 @@ impl Engine {
         let mut capabilities = Value::Null;
         let result = match request {
             Request::Check => {
-                capabilities = check();
+                capabilities = provider.expect("initialised on Check").check();
                 Ok(())
             }
             Request::Tick => {
@@ -262,7 +312,12 @@ impl Engine {
                     if channel == Channel::Gpu {
                         Ok(Box::new(gpu::Gpu::open()?))
                     } else {
-                        Ok(Box::new(asus::Asus::open(channel)?))
+                        match provider
+                            .context("Vérifie les accès avant de régler la ventilation.")?
+                        {
+                            Provider::Direct => firmware::open(channel),
+                            Provider::Service => Ok(Box::new(asus::Asus::open(channel)?)),
+                        }
                     }
                 })
             }
@@ -288,6 +343,16 @@ impl Drop for Engine {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+    #[test]
+    fn direct_requires_the_exact_board_and_positive_evidence_of_service_inactivity() {
+        assert_eq!(Provider::choose(true, Ok(false)), Provider::Direct);
+        assert_eq!(Provider::choose(true, Ok(true)), Provider::Service);
+        assert_eq!(Provider::choose(false, Ok(false)), Provider::Service);
+        assert_eq!(
+            Provider::choose(true, Err(anyhow::anyhow!("unknown"))),
+            Provider::Service
+        );
+    }
     struct Fake(Rc<RefCell<Vec<u8>>>, bool);
     impl Motor for Fake {
         fn set(&mut self, duty: u8) -> Result<u8> {
