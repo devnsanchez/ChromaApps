@@ -21,4 +21,5 @@ if (!$Wix) {
 }
 & dotnet $Wix build "$root\scripts\Chroma.wxs" -arch x64 -d "Version=$version" -d "Root=$root" -d "Dist=$Dist" -pdbtype none -o $msi
 if ($LASTEXITCODE -or !(Test-Path -LiteralPath $msi)) { throw 'Échec de création du MSI.' }
+& (Join-Path $root 'scripts\Assert-Installer.ps1') -Installer $msi -Dist $Dist -Version $version -Wix $Wix
 Get-FileHash -LiteralPath $msi

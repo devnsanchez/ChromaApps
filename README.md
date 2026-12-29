@@ -139,3 +139,9 @@ Pour le MSI, utiliser WiX 5 avec `-Wix` et le chemin de son `wix.dll` ou placer 
 - `node tests/ui.cjs` nécessite Playwright et Chromium. Le chemin du navigateur peut être donné par `CHROMA_CHROME`. Les tests utilisent une copie isolée de l’interface, des profils en mémoire et des relevés locaux. `REFRESH=1` actualise les entrées, y compris les lectures explicites DDC/CI et RustPilot.
 - `scripts\measure.ps1` mesure les processus du logiciel et du moteur d’affichage dans une session de test masquée. Les relevés du poste restent dans le rapport local `docs/validation.md`.
 - [Commandes JSON et MCP](docs/cli.md)
+
+## Licence du code original
+
+Le code original de devnsanchez dans ce projet est distribué sous [licence MIT](LICENSE). Conservez la mention de droit d’auteur et le texte de la licence dans les copies et les parties substantielles du logiciel.
+
+Les bibliothèques, les ressources et les composants des constructeurs conservent leurs propres conditions. Les noms, marques, logos et éléments appartenant à des tiers ne sont pas couverts par cette autorisation.

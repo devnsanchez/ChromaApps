@@ -1,0 +1,12 @@
+RustCore Chroma
+
+La licence MIT de LICENCE-APPLICATION.txt couvre uniquement le code original
+de devnsanchez. Conservez cette licence et sa mention de droit d’auteur avec
+les copies et les parties substantielles de ce code.
+
+Les bibliothèques, les ressources et les composants des constructeurs restent
+soumis à leurs propres conditions. La licence de l’application ne couvre pas
+les marques, logos et autres éléments appartenant à des tiers.
+
+Les pictogrammes Lucide et Feather conservent leurs licences et mentions
+d’origine dans LICENSE-Lucide.txt.
