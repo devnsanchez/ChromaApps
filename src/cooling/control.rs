@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 mod link;
 pub(super) use link::{command, monitor, refresh};
-pub use link::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown, startup};
+pub use link::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

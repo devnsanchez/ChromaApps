@@ -9,7 +9,7 @@ mod control;
 mod firmware;
 mod gpu;
 mod kraken;
-pub use control::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown, startup};
+pub use control::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown};
 pub(crate) fn monitor(sample: &mut Value) {
     control::monitor(sample);
 }

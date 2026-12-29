@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod close_request;
+mod desktop_access;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{sync::Arc, thread, time::Duration};
@@ -236,6 +237,7 @@ fn run() -> Result<()> {
     })));
     let proxy = event_loop.create_proxy();
     let dir = base.clone();
+    let access = desktop_access::Permissions::default();
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(HTML)
         .with_background_color((17, 20, 25, 255))
@@ -253,7 +255,7 @@ fn run() -> Result<()> {
         .with_navigation_handler(|s| s == "about:blank" || s.starts_with("data:text/html;"))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
-            let Ok(msg) = serde_json::from_str::<Value>(req.body()) else {
+            let Ok(mut msg) = serde_json::from_str::<Value>(req.body()) else {
                 return;
             };
             let Some(id) = msg["n"].as_u64() else { return };
@@ -271,6 +273,18 @@ fn run() -> Result<()> {
             if matches!(a, "mini" | "full" | "quit" | "hide" | "quitForUpdate") {
                 let _ = proxy.send_event(Msg::Menu(a.to_owned()));
                 return;
+            }
+            // Validate each command before scheduling it. CLI callers keep their
+            // separate, explicit confirmation protocol.
+            match access.check(&mut msg, smoke) {
+                Ok(None) => {}
+                decision => {
+                    let result = decision
+                        .map(Option::unwrap_or_default)
+                        .map_err(|e| e.to_string());
+                    let _ = proxy.send_event(Msg::Js(ipc_reply(id, result)));
+                    return;
+                }
             }
             let p = proxy.clone();
             let root = dir.clone();
@@ -302,7 +316,6 @@ fn run() -> Result<()> {
         })
         .build(&window)?;
     if !smoke && std::env::args_os().skip(1).all(|arg| arg == "--tray") {
-        chroma::cooling::startup();
         chroma::check_at_startup();
     }
     let p = event_loop.create_proxy();

@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const source = fs.readFileSync("ui/app.js", "utf8")
   .replace("\ninit().catch(", "\nif (false) init().catch(");
-function fixture(inputs = {"#dialog":{}}) {
+function fixture(inputs = {"#dialog":{}}, grants = true) {
   const calls = [], writes = [], commands = [], saves = [];
   const context = vm.createContext({
     window:{addEventListener() {}}, paths:{},
@@ -29,6 +29,7 @@ function fixture(inputs = {"#dialog":{}}) {
     zones = ["board","ring","logo","keyboard","mouse","dock"];
     selection = [...zones]; ready = true; S.boardLeds = 120; S.outputMethod = "gen1";
   `);
+  if (grants) run("lightAccess=true; asusConsent=true;");
   async function idle() {
     const limit = Date.now()+10000;
     while (run("!!(liveBusy() || settling() || liveSaveTimer || pendingSaves)")) {
@@ -295,6 +296,7 @@ function recoveryFixture(access="relay") {
     directSession=state.lease;
     call=callStub;
   }`)(state,async(action,args)=>{
+    if(action==="access.tower") return {lights:true,tower:args.enabled};
     if(action==="direct.status") return state.lease;
     if(action==="direct.stop") return state.lease=session(false);
     if(action==="direct.start") {
@@ -328,7 +330,7 @@ function recoveryFixture(access="relay") {
 function startupFixture(access) {
   const f = recoveryFixture(access);
   f.run(`status.devices=[{id:"board",detected:true,needsExclusive:true,conflicts:["ASUS LightingService"]}];
-    towerStartupPending=true;`);
+    S.autoTower=true; towerStartupPending=true;`);
   return f;
 }
 test("l’ouverture visible vérifie une seule fois la tour, puis rend le relais sans envoyer de couleur",async()=>{
@@ -520,6 +522,11 @@ test("rendre la main à ASUS empêche la reprise même après un retour de visib
   assert.equal(writes.length,0);
   await run('action("resend")');
   await idle();
+  assert.equal(state.starts.length,0);
+  assert.equal(run("asusConsent"),false);
+  await run('towerDialog(); release()');
+  await run('action("resend")');
+  await idle();
   assert.equal(state.starts.length,1);
   assert.deepEqual(writes.map(w=>w.colors),[{board:"#00FF0D"}]);
 });
@@ -666,6 +673,7 @@ test("quitter attend la couleur fixe Razer et la tour puis libère le relais san
   const {run, commands, writes, saves} = fixture();
   run(`
     directSession = {active:true,access:"relay"};
+    S.keepLights=true;
     const sendFrame=call;
     call = async (name,args) => {
       if(name==="direct.keep"){
@@ -692,7 +700,7 @@ test("quitter attend la couleur fixe Razer et la tour puis libère le relais san
   assert.equal(run("razer.ready"),true);
 });
 test("une sortie sans envoi confirmé, avec restitution choisie ou en mode Aura ne retient pas le service", async()=>{
-  for(const init of ["towerSent=false","S.keepLights=false","aura.active=true","directSession.active=false"]){
+  for(const init of ["towerSent=false","S.keepLights=false","delete S.keepLights","aura.active=true","directSession.active=false"]){
     const {run,calls,commands}=fixture();
     await run('directSession={active:true};towerSent=true;'+init+';window.requestClose()');
     assert.deepEqual(commands,["quit"]);
@@ -853,4 +861,36 @@ test("only an idle GUI with a saved scene may accept an update", async () => {
   await run("save()");
   run("window.prepareUpdate()");
   assert.equal(commands.length, 2);
+});
+
+
+test("sans accord, une sauvegarde ou un profil importé ne peut autoriser le matériel", async()=>{
+  const {run,writes,calls}=fixture(undefined,false);
+  await run('S=normalize({version:1,autoTower:true,lightAccess:true,asusConsent:true});towerStartupPending=true;prepareTowerAtLaunch()');
+  run('setColor("#F0E123");quickFixed({board:"#FFAA33"});choose("Nuit",true)');
+  assert.equal(run("lightAccess || asusConsent"),false);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(writes,[]);
+  await assert.rejects(run("transmit({board:1})"),/Active les envois/);
+  await assert.rejects(run("acquireTower()"),/suspension ASUS/);
+});
+
+test("l’autorisation lumineuse expire sans reprendre automatiquement la tour",async()=>{
+  const {run,writes,calls}=fixture(undefined,false);
+  run(`
+    let ok;
+    dialog = (_title,_body,_label,cb) => {ok = cb};
+    call = (action,args) => action === 'access.lights'
+      ? Promise.resolve({lights:args.enabled,tower:false}) : callMock(action,args);
+    lightDialog();
+  `);
+  assert.equal(run("lightAccess"),false);
+  await run("ok()");
+  assert.equal(run("lightAccess"),true);
+  assert.equal(run("asusConsent"),false);
+  await assert.rejects(run("acquireTower()"),/suspension ASUS/);
+  await run("permitLights(false)");
+  run('setColor("#440033")');
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(writes,[]);
 });

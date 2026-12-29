@@ -2,19 +2,19 @@
 
 ## Bien démarrer
 
-Dans **Refroidissement**, laisse « Mesures du PC » pour utiliser les relevés disponibles. Choisis un canal puis sa sonde. « Demande estimée » est le calcul de Chroma. La vitesse mesurée provient de la télémétrie du matériel. Un tiret signifie qu’aucun retour exploitable n’est disponible. Le GPU indique un pourcentage du pilote. Le Kraken indique les tr/min. La présence d’une prise sur la carte mère ne confirme ni qu’un ventilateur y est branché, ni que sa vitesse est réglable dans Windows.
+Dans **Refroidissement**, quitte le simulateur avec « Mesures du PC » pour utiliser les relevés disponibles. Choisis un canal puis sa sonde. « Demande estimée » est le calcul de Chroma. La vitesse mesurée provient de la télémétrie du matériel. Un tiret signifie qu’aucun retour exploitable n’est disponible. Le GPU indique un pourcentage du pilote. Le Kraken indique les tr/min. La présence d’une prise sur la carte mère ne confirme ni qu’un ventilateur y est branché, ni que sa vitesse est réglable dans Windows.
 
 Les modèles Silencieux, Équilibré et Performance sont des propositions Chroma. Déplace un point ou saisis ses coordonnées pour personnaliser la courbe. « + Point » partage le plus grand intervalle. « × » supprime un point intermédiaire. Les points extrêmes fixent les bornes. Changer de sonde reconstruit les points du modèle sélectionné. Une courbe personnalisée repart du modèle Équilibré en cas de changement de sonde.
 
 « Maximum CPU / GPU » donne deux courbes. Sélectionne l’onglet de la sonde à modifier. Les pointillés représentent l’autre sonde. La plus forte demande de ventilation l’emporte, quelle que soit la sonde la plus chaude. Le moteur affiche les deux demandes et l’origine de la priorité. Les filtres appliquent un lissage exponentiel, une bande d’hystérésis en points de pourcentage et deux temporisations indépendantes. Les protections passent avant ces calculs.
 
-En mode **Mesures du PC**, modifier un préréglage, la sonde, la vitesse fixe, un point ou un filtre déclenche immédiatement une commande. Pendant le déplacement d’un curseur, Chroma regroupe les valeurs intermédiaires et envoie la dernière valeur demandée. La sauvegarde locale est automatique et indépendante de la réussite de la commande. Les libellés et les informations de câblage sont enregistrés sans agir sur les moteurs. Le simulateur utilise une copie temporaire. Ouvrir un canal ou charger un profil ne change aucune vitesse.
+En mode **Mesures du PC**, chaque modification enregistre le brouillon localement. Pour transmettre une consigne, choisis **Appliquer au matériel…** puis vérifie la courbe, la prise et la sonde avant confirmation. Toute nouvelle modification nécessite une nouvelle confirmation. Une commande refusée ne fait pas l’objet d’une nouvelle tentative automatique. Le simulateur utilise une copie temporaire. Ouvrir un canal ou charger un profil ne change aucune vitesse.
 
 ## Reprendre une configuration existante
 
 Sur les canaux Kraken, « Comparer avec CAM » apparaît si l’inventaire retrouve dans le journal une courbe historique monotone sur la grille attendue de 20 à 100 °C par pas de 5 °C. Vérifie la date et les colonnes avant de charger cette proposition. Il s’agit d’une ancienne demande transmise au logiciel. Sa présence ne confirme ni la courbe actuelle, ni sa prise en compte par le matériel.
 
-La proposition conserve les points de 20 à 45 °C dans les limites de l’éditeur et impose 100 % à partir de 50 °C. Les filtres logiciels sont remis à zéro. Le délai historique de CAM reste visible. En mode réel, « Appliquer au Kraken » envoie les deux courbes. « Annuler l’import » renvoie le réglage précédent de l’éditeur. Aucun fichier CAM n’est modifié.
+La proposition conserve les points de 20 à 45 °C dans les limites de l’éditeur et impose 100 % à partir de 50 °C. Les filtres logiciels sont remis à zéro. Le délai historique de CAM reste visible. « Charger dans l’éditeur » et « Annuler l’import » ne modifient que le brouillon. Aucun fichier CAM n’est modifié.
 
 Dans « Identifier ce ventilateur », indique le nom du groupe, le raccordement du moteur, le type PWM ou DC confirmé, le retour tachymétrique, le câblage des LED et le nombre connu de LED. Vérifie particulièrement un répartiteur avec un seul retour de vitesse et les groupes qui reproduisent le même signal. L’identification par hausse temporaire est indisponible tant que canal, commande antérieure et repli autonome ne sont pas prouvés.
 
@@ -34,8 +34,8 @@ Dans **Simulateur**, fais varier les trois températures ou choisis un incident.
 
 ## Régler les vitesses en direct
 
-1. Au lancement normal, si un contrôleur ASUS ou NVIDIA compatible est détecté, le moteur local demande à Windows les droits nécessaires. L’éditeur garde ses droits ordinaires. Aucun pilote ni service n’est installé ou arrêté. L’autorisation seule ne change aucune consigne. Après un refus, **Réessayer l’accès avancé** permet de redemander les droits.
-2. Dans **Mesures du PC**, vérifie l’état du canal avant de le modifier. La ligne « Consigne Chroma » donne la consigne ASUS ou NVIDIA après application des limites. Une variation des tr/min peut prendre plusieurs secondes. Une courbe modifiée loin de la température actuelle peut donner la même consigne. **Renvoyer le réglage** permet de reprendre une courbe sauvegardée sans devoir la modifier.
+1. Si nécessaire, sélectionne **Mesures du PC → Autoriser l’accès avancé** et confirme la demande de droits Windows. L’éditeur garde ses droits ordinaires. Aucun pilote ni service n’est installé ou arrêté. L’autorisation seule ne change aucune consigne. Après un refus, la même commande permet de redemander les droits.
+2. Dans **Mesures du PC**, vérifie l’état du canal avant de le modifier. La ligne « Consigne Chroma » donne la consigne ASUS ou NVIDIA après application des limites. Une variation des tr/min peut prendre plusieurs secondes. Une courbe modifiée loin de la température actuelle peut donner la même consigne. **Appliquer au matériel…** permet de reprendre une courbe sauvegardée sans devoir la modifier.
 3. **Rendre le contrôle** restitue le canal choisi. **Terminer la session** arrête le moteur logiciel et demande la restitution de toutes ses commandes. Les courbes embarquées du Kraken sont indépendantes de cette session.
 4. Si le PC perd une sonde requise ou qu’un logiciel tiers reprend un canal, vérifie les alertes dans la page et la régulation de la carte mère. Une erreur de restitution nécessite de contrôler les ventilateurs avant de remettre le PC en charge.
 
@@ -79,7 +79,7 @@ Le rapport spontané permet de suivre liquide et tr/min. Le pilote liquidctl en 
 
 ### Programmer le Kraken X2
 
-Dans **Mesures du PC**, modifier la pompe ou le radiateur programme les deux canaux ensemble. Les deux courbes doivent utiliser la sonde Liquide et les quatre filtres à zéro. L’éditeur affiche le profil de l’autre canal avant toute modification. Un canal sans profil reçoit le modèle Équilibré. Le mode fixe remplit une table qui passe également à 100 % dès 50 °C. Pour préparer des essais sans transfert, utilise **Simulateur**.
+Dans **Mesures du PC**, confirmer l’envoi à la pompe ou au radiateur programme les deux canaux ensemble. Les deux courbes doivent utiliser la sonde Liquide et les quatre filtres à zéro. L’éditeur affiche le profil de l’autre canal avant toute modification. Un canal sans profil reçoit le modèle Équilibré. Le mode fixe remplit une table qui passe également à 100 % dès 50 °C. Pour préparer des essais sans transfert, utilise **Simulateur**.
 
 Le transfert réel est limité au firmware 6.2 et à un seul périphérique compatible ouvert en exclusivité. CAMService seul peut rester actif si son identité reste stable. Les logiciels concurrents bloquent l’envoi. Les courbes personnalisées exigent un liquide de 15 à moins de 40 °C, une pompe de 1 000 à 3 500 tr/min et un radiateur de 250 à 3 500 tr/min. Ce sont des conditions d’essai prudentes propres à Chroma.
 

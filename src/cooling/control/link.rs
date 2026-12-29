@@ -1,6 +1,6 @@
 //! Session-scoped transport. No named endpoint, network listener or command
-//! interpreter. Only the thermal worker requests elevation, once at normal
-//! desktop startup or on explicit retry. Opening it never applies a profile.
+//! interpreter. Only the thermal worker requests elevation, on explicit
+//! confirmation. Opening it never applies a profile.
 use super::{Engine, Request, target};
 use crate::{
     cooling::{Channel, read_profile},
@@ -334,28 +334,6 @@ impl Hub {
             }
         }
     }
-}
-pub fn startup() {
-    if cfg!(test) {
-        return;
-    }
-    let active = crate::Active::new();
-    thread::spawn(move || {
-        let _active = active;
-        let Ok(mut hub) = HUB.lock() else { return };
-        if hub.link.is_some() {
-            return;
-        }
-        // A USB-only installation does not need an administrator prompt.
-        let asus = super::firmware::supported()
-            || match super::asus::probe() {
-                Ok(_) => true,
-                Err(error) => error.is::<super::asus::AccessDenied>(),
-            };
-        if asus || super::gpu::probe().is_ok() {
-            let _ = hub.prepare(|| Link::open(true));
-        }
-    });
 }
 pub(in crate::cooling) fn command(req: &Value) -> Result<Value> {
     let request = parse(req)?;

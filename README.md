@@ -1,4 +1,6 @@
-# RustCore Chroma 0.3.20
+# RustCore Chroma 0.3.21
+
+> Essais privés. Utilisez le simulateur. Les commandes de refroidissement nécessitent un banc de test. La version du code peut différer des installateurs publiés. Vérifiez la signature de l’éditeur avant installation. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
 Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 
@@ -18,21 +20,23 @@ La cloche permet de fixer un seuil haut ou bas. Après deux relevés distincts c
 
 ## Changer une couleur
 
-Dans **Mon installation** ou **Éclairage**, sélectionne une zone et déplace le curseur sur la roue. Les pastilles, le code HEX complet, les valeurs RVB ou TSV et la luminosité agissent immédiatement. **Tout synchroniser** sélectionne les zones disponibles. Les cadenas protègent les zones verrouillées. Le dos de l’écran reste exclu à chaque démarrage.
+Chaque session commence en aperçu. Les profils et les sauvegardes ne peuvent pas activer les envois. Choisis **Activer les LED…** pour autoriser les prochains gestes. Pour revenir en aperçu, libère les sessions ASUS éventuelles, puis choisis **LED en direct**. Cette action arrête les prochains envois sans annuler les couleurs déjà transmises. Les réglages d’écran, les moteurs et la CLI gardent leurs propres confirmations.
 
-Chroma envoie la première couleur immédiatement et garde la plus récente pendant chaque envoi USB. Les contrôleurs fonctionnent en parallèle. Le dernier réglage de travail est sauvegardé localement après le geste. **Annuler** renvoie la couleur précédente. **Renvoyer** réessaie sur la sélection. Le bouton de détail et **Diagnostic** donnent le résultat par zone. À l’ouverture, Chroma peut suspendre les effets ASUS pour vérifier la tour. Il n’envoie aucune couleur avant ta première commande.
+Une fois les envois autorisés, dans **Mon installation** ou **Éclairage**, sélectionne une zone et déplace le curseur sur la roue. Les pastilles, le code HEX complet, les valeurs RVB ou TSV et la luminosité agissent immédiatement. **Tout synchroniser** sélectionne les zones disponibles. Les cadenas protègent les zones verrouillées. Le dos de l’écran reste exclu à chaque démarrage.
+
+Chroma envoie la première couleur immédiatement et garde la plus récente pendant chaque envoi USB. Les contrôleurs fonctionnent en parallèle. Le dernier réglage de travail est sauvegardé localement après le geste. **Annuler** renvoie la couleur précédente. **Renvoyer** réessaie sur la sélection. Le bouton de détail et **Diagnostic** donnent le résultat par zone. L’ouverture de Chroma ne suspend pas les effets ASUS.
 
 - **Clavier, souris et dock** utilisent directement l’USB. Aucun lancement de RustSynapse n’est requis. S’il est déjà ouvert, Chroma vérifie son activité avec RustPilot avant d’accéder aux LED. Les envois rapprochés réutilisent un seul processus RustPilot, libéré après deux secondes sans demande. Avec RustSynapse 0.10.6 ou plus récent, un verrou Windows par type d’appareil protège aussi les échanges USB dans la même session. Les trames temporaires suivent le geste. Chroma fixe et relit la dernière couleur au repos. Les profils RustSynapse, les touches, les macros et les DPI ne sont pas modifiés.
 - **Détection Razer**. Le relevé des capteurs vérifie également les interfaces HID présentes environ toutes les trois secondes. Si elles changent, l’interface actualise l’inventaire et relit les appareils compatibles dès qu’elle est disponible. Un branchement ne déclenche aucun envoi de couleur.
-- **Tour** sélectionne les LED de la carte ASUS et des ventilateurs. Sur la B550-F AR42 reconnue, Chroma réactive la sortie lumineuse avant d’envoyer une couleur au ruban. Le réglage Gen1 à 120 positions déjà choisi sur cette carte est conservé. Si LightingService contrôle les LED, Chroma le suspend temporairement et envoie la dernière couleur choisie.
+- **Tour** sélectionne les LED de la carte ASUS et des ventilateurs. Sur la B550-F AR42 reconnue, Chroma réactive la sortie lumineuse avant d’envoyer une couleur au ruban. Le réglage Gen1 à 120 positions déjà choisi sur cette carte est conservé. Si LightingService contrôle les LED et que tu as donné ton accord ASUS, Chroma le suspend temporairement et envoie la dernière couleur choisie.
 - **Kraken** reçoit les couleurs du logo et de l’anneau en une seule écriture exclusive. CAMService seul peut rester actif. Un gestionnaire concurrent ou un périphérique occupé peut refuser l’envoi. Aucune commande moteur.
 - **Allumer la tour**, **Kraken** et **Couleur commune** mémorisent la couleur choisie dans l’éditeur. Les profils nommés restent inchangés. **Couleur commune** inclut les périphériques Razer disponibles et déverrouillés. L’ouverture du sélecteur seule ne change rien.
 
 Sur la tour en Gen1, Chroma renvoie la dernière couleur au ruban 300 ms après la fin du geste, sans reconfigurer la génération de la prise. La carte confirme la transmission USB. Seule l’observation des ventilateurs permet de confirmer leur éclairage.
 
-### Accès automatique à la tour
+### Accès à la tour pour la session
 
-À la première ouverture de la fenêtre principale, si LightingService est le seul obstacle et que la tour est déverrouillée, Chroma suspend ce service et interroge le contrôleur USB. La première couleur choisie attend la réponse de la carte. Si le contrôleur ne répond pas ou si tu quittes sans avoir envoyé de couleur, Chroma demande le rétablissement du service. Cette suspension concerne les effets ASUS de tous les appareils gérés par LightingService. Pour conserver la prise de contrôle au premier geste, décoche **Préparer l’accès à la tour à l’ouverture** dans **Paramètres**.
+Après **Activer les LED…**, sélectionne **Accès ASUS…** dans **Mon installation** pour autoriser séparément la suspension de LightingService. Elle concerne tous les appareils gérés par ce service. Par défaut, la première couleur nécessitant un accès exclusif déclenche la demande. **Préparer la tour dès mon accord ASUS** permet de vérifier la connexion dès l’accord. Aucun accès n’est accordé à l’ouverture, y compris si cette préférence était déjà enregistrée. **Rendre le contrôle à ASUS** révoque l’accord. La fermeture restitue le service par défaut, sauf si tu as explicitement demandé de garder les couleurs.
 
 Si ton compte a besoin du [relais ASUS](docs/materiel-rgb.md#relais-personnel-asus), clique sur **Installer l’accès ASUS**. Chroma prépare le composant sur le PC, sans téléchargement. Autorise son installation dans Windows. Chroma vérifie ensuite l’accès et reste ouvert avec les droits habituels de ton compte.
 
@@ -40,7 +44,7 @@ Si ton compte a besoin du [relais ASUS](docs/materiel-rgb.md#relais-personnel-as
 
 Si LightingService reprend la main en cours d’envoi, Chroma réessaie avec la dernière couleur choisie et réinitialise le ruban Gen1. Si la session expire au repos, Chroma attend le prochain changement de couleur. Ces reprises utilisent uniquement les droits déjà disponibles, sans nouvelle demande Windows. Si le relais reste indisponible, consulte **Détail des envois**.
 
-Sans relais ni droits directs, Windows demande une autorisation temporaire lors de cette préparation ou au premier geste si la préparation est désactivée. Le moteur de ventilation peut demander séparément son accès avancé au lancement. Après un refus ou après **Rendre le contrôle à ASUS**, utilise **Tour → Renvoyer** pour redemander l’accès.
+Sans relais ni droits directs, Windows demande une autorisation temporaire lors de cette préparation ou au premier geste si la préparation est désactivée. Après un refus, réessaie avec **Renvoyer**. Après **Rendre le contrôle à ASUS**, redonne ton accord dans **Accès ASUS…**.
 
 ### Quitter en conservant les couleurs
 
@@ -56,7 +60,7 @@ La conservation vise les couleurs fixes sur les appareils alimentés. Une coupur
 
 ## Sondes et ventilation de la B550-F
 
-Le moteur demande les droits Windows au lancement. Sur la ROG STRIX B550-F GAMING équipée du Nuvoton D42B, il lit la température CPU et les six retours de vitesse via le firmware ACPI. **Refroidissement** et **Migration** indiquent séparément la source des mesures et le mode de commande des prises.
+Dans **Refroidissement → Mesures du PC**, sélectionne **Autoriser l’accès avancé** pour ouvrir le moteur avec les droits Windows nécessaires. Sur la ROG STRIX B550-F GAMING équipée du Nuvoton D42B, il lit la température CPU et les six retours de vitesse via le firmware ACPI. **Refroidissement** et **Migration** indiquent séparément la source des mesures et le mode de commande des prises.
 
 Tant que le service de ventilation ASUS fonctionne, Chroma lui laisse les commandes. Si ce service est absent ou arrêté, le moteur peut relever temporairement les points des courbes Smart Fan IV reconnues. Il conserve les protections et la vitesse minimale de la courbe existante. Les réglages de la carte mère ne sont pas écrits dans le BIOS. [Mesures](docs/capteurs.md) et [conditions de commande](docs/refroidissement.md#rog-strix-b550-f-gaming)
 
@@ -71,10 +75,10 @@ Avant toute désinstallation, exporte tes profils Chroma et conserve les profils
 
 ## Piloter le refroidissement
 
-Au lancement, Windows peut demander l’autorisation pour le moteur de refroidissement ASUS et NVIDIA. L’ouverture du moteur ne change aucune vitesse. En cas de refus, utilise **Refroidissement → Réessayer l’accès avancé**.
+Le simulateur est sélectionné à l’ouverture de la page, sauf si des canaux sont déjà actifs. L’application ne demande plus de droits Windows pour le moteur au démarrage.
 
-- Dans **Mesures du PC**, chaque modification de vitesse, de courbe ou de préréglage déclenche l’envoi et la sauvegarde locale. La consigne Chroma indique le pourcentage retenu pour ASUS et NVIDIA. Compare avec la vitesse mesurée et vérifie les alertes. **Rendre le contrôle** libère le canal. **Terminer la session** libère tous les canaux logiciels.
-- Sur le **Kraken X2 6.2**, chaque modification remplace ensemble les deux courbes sur liquide. Vérifie aussi le profil de l’autre canal avant de modifier le premier. Un canal sans profil utilise Équilibré. Les courbes d’origine ne sont pas relisibles. L’envoi peut être partiel en cas de coupure USB. Le secours à 100 % remplace les deux courbes.
+- Dans **Mesures du PC**, prépare le brouillon local. Modifier, importer ou copier des courbes ne change aucune consigne. Choisis **Appliquer au matériel…**, relis le récapitulatif puis confirme chaque envoi. Compare avec les vitesses mesurées. **Rendre le contrôle** libère le canal. **Terminer la session** libère tous les canaux logiciels.
+- Sur le **Kraken X2 6.2**, le récapitulatif présente ensemble les deux courbes sur liquide. Un canal sans profil utilise Équilibré. Les courbes d’origine ne sont pas relisibles. L’envoi peut être partiel en cas de coupure USB. Le secours à 100 % remplace les deux courbes.
 - Le **Simulateur** ne transmet rien et ne conserve pas les essais. Les canaux déjà actifs poursuivent leur régulation.
 
 Consulte les [limites, protections et conditions de reprise](docs/refroidissement.md) avant le premier essai.
@@ -95,7 +99,7 @@ Dans **Paramètres → RustCore Chroma**, choisis **Mettre à jour**. Chroma uti
 ## Première scène
 
 1. Dans **Mon installation**, clique sur un appareil ou sur son nom. Avec Ctrl + clic, sélectionne plusieurs zones. La touche de tabulation permet de parcourir les commandes. « Tout synchroniser » sélectionne toutes les zones. Le cadenas les protège des changements de couleur suivants.
-2. Choisis une couleur ou saisis `#A900FF`. Les couleurs sont envoyées aux appareils pendant la modification. Pour une exception, sélectionne ensuite le clavier seul puis choisis le blanc.
+2. Autorise les envois avec **Activer les LED…**. Choisis une couleur ou saisis `#A900FF`. Les couleurs sont envoyées aux appareils pendant la modification. Pour une exception, sélectionne ensuite le clavier seul puis choisis le blanc.
 3. Enregistre sous « Soirée ». Les profils se trouvent dans **Profils**. « Aperçu » prépare la scène localement. « Activer » et le sélecteur de profil en haut envoient la scène directement. Une animation est envoyée comme une couleur instantanée, sauf diffusion ASUS explicitement activée.
 4. Sur une zone libre dont tu connais la couleur fixe de retour, « Tester 10 s » envoie la couleur puis demande sa restauration. Une déconnexion peut empêcher le retour. Pour les trois appareils Razer, la dernière lecture doit aussi correspondre à la couleur donnée, en mode fixe à 100 %. Sur un contrôleur occupé, Chroma indique la raison sans fermer le gestionnaire.
 5. Le bouton d’extinction vise les LED des zones déverrouillées. Le bouton de rallumage restitue la scène de l’éditeur. Vérifie le résultat par zone. La courbe de la pompe et la luminosité de l’image ne changent pas.

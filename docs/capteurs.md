@@ -28,7 +28,7 @@ L’export CSV porte sur les 1 200 derniers relevés au maximum, toutes les troi
 
 ### Limites CPU et boîtier
 
-Le moteur demande les droits Windows au lancement. Après un refus, ouvre **Refroidissement → Réessayer l’accès avancé**. Sur la ROG STRIX B550-F GAMING non Wi-Fi, Chroma contrôle le fabricant, le modèle, le fournisseur Windows ACPI et la puce Nuvoton D42B. Il utilise ASUSHW pour lire les sondes sans dépendre des services AXSP et FanControlService. Ces services peuvent servir de secours tant que le gestionnaire ASUS est actif. Une CLI lancée séparément ne reçoit pas les droits de la fenêtre.
+Pour autoriser le moteur à demander les droits Windows, ouvre **Refroidissement → Mesures du PC → Autoriser l’accès avancé**. Sur la ROG STRIX B550-F GAMING non Wi-Fi, Chroma contrôle le fabricant, le modèle, le fournisseur Windows ACPI et la puce Nuvoton D42B. Il utilise ASUSHW pour lire les sondes sans dépendre des services AXSP et FanControlService. Ces services peuvent servir de secours tant que le gestionnaire ASUS est actif. Une CLI lancée séparément ne reçoit pas les droits de la fenêtre.
 
 Le champ `board_provider` vaut `acpi` en accès direct. `cpu_sensor` identifie TSI0 ou CPUTIN, la sonde de la carte près du processeur. Chroma retient la plus élevée des températures valides et refuse une valeur TSI0 hors plage. Une rotation à zéro peut aussi correspondre à un câble sans retour de vitesse. Un signal de pompe reporté sur une prise ne prouve pas qu’elle commande cette pompe.
 
