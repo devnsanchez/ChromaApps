@@ -1,4 +1,4 @@
-# RustCore Chroma
+# <img src="assets/brand.svg" width="40" height="40" alt="" align="absmiddle"> RustCore Chroma
 
 RustCore Chroma permet de **régler l’éclairage du PC et de suivre son refroidissement** sous Windows 11 x64. Choisis une couleur par zone ou synchronise plusieurs appareils. Les commandes de ventilation et de pompe dépendent du contrôleur et des sondes reconnus.
 
