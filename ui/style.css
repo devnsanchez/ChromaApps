@@ -680,6 +680,12 @@ body:has(dialog[open]) #asusOffer {
   gap: 5px;
   margin-top: auto;
 }
+.inspector .bottom > [data-act="lightsAccess"] {
+  grid-column: 1 / -1;
+}
+.inspector #sync {
+  overflow-wrap: anywhere;
+}
 .bottom button {
   height: 41px;
   padding-inline: 8px;

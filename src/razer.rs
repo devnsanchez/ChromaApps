@@ -3,6 +3,7 @@
 //! https://github.com/openrazer/openrazer/tree/master/driver
 //! The live editor sends volatile frames. Explicit static settings are read back.
 use crate::lighting::{Color, device_lock, parse_color, processes};
+use crate::{OutputGuard, TestDevices, UsbIdentity};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -253,10 +254,17 @@ enum Action {
     Live,
 }
 
-fn operate(zone: Zone, paths: &[u16], action: Action, color: &Value) -> Result<Value> {
+fn operate(
+    zone: Zone,
+    paths: &[u16],
+    action: Action,
+    color: &Value,
+    guard: OutputGuard<'_>,
+) -> Result<Value> {
     let lock = format!("Razer.{}", zone.key());
     let _guard = device_lock(&lock)?;
     let endpoint = usb::Endpoint::find(zone, paths)?;
+    guard.check(zone.key(), || UsbIdentity::Razer(endpoint.path.to_vec()))?;
     let session = Session {
         zone,
         exchange: |p: &Packet| endpoint.exchange(p),
@@ -326,7 +334,7 @@ fn available(action: Action) -> Result<Vec<u16>> {
     usb::interfaces()
 }
 
-fn run(colors: &Value, action: Action) -> Vec<(Zone, Result<Value>)> {
+fn run(colors: &Value, action: Action, guard: OutputGuard<'_>) -> Vec<(Zone, Result<Value>)> {
     let zones = ALL
         .into_iter()
         .filter(|zone| action == Action::Check || colors.get(zone.key()).is_some())
@@ -350,6 +358,7 @@ fn run(colors: &Value, action: Action) -> Vec<(Zone, Result<Value>)> {
                             paths.map_err(|e| anyhow::anyhow!("{e}"))?,
                             action,
                             &colors[zone.key()],
+                            guard,
                         )
                     }),
                 )
@@ -367,8 +376,8 @@ fn run(colors: &Value, action: Action) -> Vec<(Zone, Result<Value>)> {
     })
 }
 
-pub fn require_known(colors: &Value) -> Result<()> {
-    for (_, result) in run(colors, Action::Known) {
+pub(super) fn require_known(colors: &Value, devices: &TestDevices) -> Result<()> {
+    for (_, result) in run(colors, Action::Known, OutputGuard::Remember(devices)) {
         result?;
     }
     Ok(())
@@ -381,7 +390,7 @@ pub fn products() -> Result<Vec<u16>> {
 pub fn check() -> Result<Value> {
     let mut lights = json!({});
     let mut last = vec![];
-    for (zone, result) in run(&Value::Null, Action::Check) {
+    for (zone, result) in run(&Value::Null, Action::Check, OutputGuard::Normal) {
         let data = result
             .unwrap_or_else(|e| json!({"zone":zone.key(),"ready":false,"message":e.to_string()}));
         lights[zone.key()] = data.clone();
@@ -399,8 +408,8 @@ pub fn check() -> Result<Value> {
     )
 }
 
-fn apply_mode(colors: &Value, action: Action) -> Vec<Value> {
-    run(colors, action)
+fn apply_mode(colors: &Value, action: Action, guard: OutputGuard<'_>) -> Vec<Value> {
+    run(colors, action, guard)
         .into_iter()
         .map(|(zone, result)| {
             result.unwrap_or_else(|e| {
@@ -411,11 +420,11 @@ fn apply_mode(colors: &Value, action: Action) -> Vec<Value> {
         .collect()
 }
 
-pub fn apply(colors: &Value) -> Vec<Value> {
-    apply_mode(colors, Action::Static)
+pub(super) fn apply(colors: &Value, guard: OutputGuard<'_>) -> Vec<Value> {
+    apply_mode(colors, Action::Static, guard)
 }
 pub fn apply_live(colors: &Value) -> Vec<Value> {
-    apply_mode(colors, Action::Live)
+    apply_mode(colors, Action::Live, OutputGuard::Normal)
 }
 
 #[cfg(test)]

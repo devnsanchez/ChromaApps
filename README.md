@@ -1,6 +1,14 @@
-# RustCore Chroma 0.3.21
+# RustCore Chroma 1.0.0
 
-> Essais privés. Utilisez le simulateur. Les commandes de refroidissement nécessitent un banc de test. La version du code peut différer des installateurs publiés. Vérifiez la signature de l’éditeur avant installation. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
+> Version candidate en essais privés. Les essais matériels sur banc et la diffusion de la 1.0 restent en attente. Utilisez le simulateur. L’installateur proposé peut correspondre à une version antérieure. Vérifiez la signature de l’éditeur avant installation. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
+
+## Nouveautés de la version candidate
+
+La nouvelle icône identifie Chroma dans la suite. L’aperçu enregistre la scène de travail localement. Les commandes d’envoi apparaissent après autorisation. L’interface distingue les envois des couleurs effectivement relues et écarte les réponses tardives après un changement d’appareil détecté. Le test de dix secondes annule la restauration sur une interface USB différente. Le bandeau de mesures interrompt le tracé en cas de perte de sonde ou de rupture des relevés.
+
+[Essais de la candidate et limites](docs/essais-1.0.0.md)
+
+## Installation
 
 Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 

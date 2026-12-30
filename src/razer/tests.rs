@@ -244,6 +244,6 @@ fn validate_reply_before_decoding() {
 fn unrelated_targets_bypass_the_usb_adapter() {
     let colors = json!({"board":"#012345"});
     assert!(apply_live(&colors).is_empty());
-    assert!(apply(&colors).is_empty());
-    assert!(require_known(&colors).is_ok());
+    assert!(apply(&colors, OutputGuard::Normal).is_empty());
+    assert!(require_known(&colors, &TestDevices::default()).is_ok());
 }

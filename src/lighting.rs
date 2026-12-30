@@ -1,6 +1,7 @@
 //! Sorties HID de couleur fixe ou par LED. L'inventaire ne construit jamais de transport.
 //! Les paquets HID sont réservés aux actions confirmées rgb.live, rgb.apply et rgb.probe.
 mod kraken;
+use crate::{OutputGuard, UsbIdentity};
 use anyhow::{Context, Result, bail, ensure};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use serde_json::{Value, json};
@@ -994,7 +995,7 @@ fn apply_device(
     }
 }
 
-fn apply(req: &Value, scene: &Scene) -> Result<Value> {
+fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
     // L'énumération HID elle-même peut omettre une interface ouverte en
     // exclusivité. Conserver le verrou depuis l'inventaire jusqu'à l'envoi.
     let _kraken = (scene.ring.is_some() || scene.logo.is_some())
@@ -1004,12 +1005,20 @@ fn apply(req: &Value, scene: &Scene) -> Result<Value> {
     let mut results = Vec::new();
     let mut success = true;
     for target in DEVICES {
-        let (_, _, zones) = target.identity();
+        let (key, _, zones) = target.identity();
         if !zones.iter().any(|z| req["colors"].get(*z).is_some()) {
             continue;
         }
         let mut monitor_count = None;
-        let (status, message) = if let Err(e) = target.find(&api) {
+        let selected = target.find(&api).and_then(|info| {
+            guard.check(key, || {
+                UsbIdentity::Hid(
+                    info.path().to_owned(),
+                    info.serial_number().map(str::to_owned),
+                )
+            })
+        });
+        let (status, message) = if let Err(e) = selected {
             ("blocked", e.to_string())
         } else {
             let conflicts = target.conflicts(&processes()?);
@@ -1056,11 +1065,15 @@ fn apply(req: &Value, scene: &Scene) -> Result<Value> {
 }
 
 pub fn run(req: &Value) -> Result<Value> {
+    guarded(req, OutputGuard::Normal)
+}
+
+pub(super) fn guarded(req: &Value, guard: OutputGuard<'_>) -> Result<Value> {
     match req["action"].as_str() {
         Some("rgb.check") => check(req),
         Some("rgb.apply" | "rgb.live") => {
             let scene = Scene::parse(req)?;
-            apply(req, &scene).inspect_err(|_| {
+            apply(req, &scene, guard).inspect_err(|_| {
                 if scene.board.is_some() {
                     reset_board_burst();
                 }

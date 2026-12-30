@@ -894,3 +894,105 @@ test("l’autorisation lumineuse expire sans reprendre automatiquement la tour",
   assert.deepEqual(calls,[]);
   assert.deepEqual(writes,[]);
 });
+
+test("l’aperçu conserve la dernière modification sans réveiller les contrôleurs", async () => {
+  const {run, writes, calls, saves, idle} = fixture(undefined, false);
+  run('selection=["ring"]; setColor("#123456"); setColor("#123ABC")');
+  await idle();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].scene.colors.ring, "#123ABC");
+  assert.equal(run("savedSettings === JSON.stringify(S)"), true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(writes, []);
+  const preview = run("inspector()");
+  assert.match(preview, /data-act="lightsAccess"/);
+  assert.doesNotMatch(preview, /data-act="(test|resend|report)"/);
+});
+
+test("une réponse partielle ou contradictoire ne confirme pas une couleur", async () => {
+  const {run, inputs, idle} = fixture({"#dialog":{}, "#sync":{}});
+  run(`
+    selection=["ring","logo"];
+    call = (action, args) => action === "rgb.live" ? {results:[
+      {zone:"ring",color:"#123456",ok:true,verified:false},
+      {zone:"mouse",ok:true,verified:true}
+    ]} : callMock(action,args);
+    setColor("#123456");
+  `);
+  await idle();
+  assert.equal(run('last.find(r=>r.zone==="ring").ok'), true);
+  assert.equal(run('last.find(r=>r.zone==="logo").ok'), false);
+  assert.equal(run('last.some(r=>r.zone==="mouse")'), false);
+  assert.match(inputs["#sync"].innerHTML, /Logo Kraken · échec/);
+  for (const result of [
+    [], [null], [{zone:"ring",ok:true,color:"#123ABC"}],
+    [{zone:"ring",ok:true},{zone:"ring",ok:true}],
+    [{zone:"ring",ok:false,verified:true}]
+  ]) {
+    const item = run('zoneResults({ring:"#123456"},' + JSON.stringify(result) + ')[0]');
+    assert.equal(item.ok, false);
+    assert.equal(item.verified, false);
+  }
+});
+
+test("le branchement d’un autre modèle annule la couleur différée et écarte la réponse tardive", async () => {
+  const {run, idle, writes} = fixture();
+  run(`
+    zones=selection=["mouse"];
+    inv.devices=[{usb:"1532:007D",zones:["mouse"]}];
+    let finish;
+    call = async (action, args) => {
+      if (action === "inventory") return {devices:[{usb:"1532:007C",zones:["mouse"]}]};
+      if (action.endsWith(".status") || action === "rgb.check") return {devices:[]};
+      const response = await callMock(action, args);
+      if (action === "rgb.live") await new Promise(resolve => finish=resolve);
+      return response;
+    };
+    setColor("#903BAC");
+  `);
+  await run("refresh()");
+  run("finish()");
+  await idle();
+  assert.equal(writes.length, 1);
+  assert.equal(run("last.length"), 0);
+  assert.equal(run("liveKeys.length"), 0);
+  assert.equal(run("outputs.get('razer').final.size"), 0);
+});
+
+test("un essai temporisé ne déclare pas de retour sans réponse de restauration", async () => {
+  const {run} = fixture();
+  run(`
+    call = async () => ({results:[
+      {zone:"ring",color:"#123456",ok:true},
+      {zone:"logo",color:"#123456",ok:false}
+    ]});
+  `);
+  const results = await run('transmit({ring:"#123456",logo:"#123456"},true,{ring:"#000000",logo:"#000000"})');
+  assert.equal(results.length, 3);
+  assert.equal(results[2].zone, "ring");
+  assert.equal(results[2].ok, false);
+  assert.match(results[2].message, /^Retour · /);
+});
+
+test("une déconnexion pendant Aura ou un essai annule les suites et la confirmation", async () => {
+  for (const withAura of [false, true]) {
+    const {run, writes} = fixture();
+    run(`
+      aura.active = ${withAura};
+      call = async (action, args) => {
+        const colors = args.colors;
+        zoneGeneration.set("mouse", 1);
+        if (action === "rgb.apply") throw Error("Envoi vers une nouvelle souris");
+        if (action === "rgb.test") return {results:[{zone:"mouse",ok:true,verified:true}]};
+        return callMock(action,args);
+      };
+    `);
+    const transmission = withAura
+      ? 'transmit({board:"#123456", mouse:"#123456"})'
+      : 'transmit({mouse:"#123456"},true,{mouse:"#000000"})';
+    await assert.rejects(run(transmission), /appareils ont changé/);
+    assert.equal(writes.length, Number(withAura));
+    assert.equal(run("busy"), false);
+    assert.equal(run("last.length"), 0);
+  }
+});

@@ -140,14 +140,53 @@ fn settings(root: &Path, action: &str, req: &Value) -> Result<Value> {
     }
     load(&path).or_else(|_| load(&backup).context("Fichier illisible, sauvegarde indisponible"))
 }
-fn send(req: &Value) -> Result<Value> {
+// A test can span a USB disconnection. Keep the identities in this transaction
+// only, never in the JSON reply, settings, or logs. A missing pin cannot restore.
+#[derive(PartialEq, Eq)]
+enum UsbIdentity {
+    Hid(std::ffi::CString, Option<String>),
+    Razer(Vec<u16>),
+}
+
+type TestDevices = Mutex<std::collections::BTreeMap<&'static str, UsbIdentity>>;
+
+#[derive(Clone, Copy)]
+enum OutputGuard<'a> {
+    Normal,
+    Remember(&'a TestDevices),
+    Require(&'a TestDevices),
+}
+
+impl OutputGuard<'_> {
+    fn check(self, key: &'static str, identify: impl FnOnce() -> UsbIdentity) -> Result<()> {
+        let devices = match self {
+            Self::Normal => return Ok(()),
+            Self::Remember(devices) | Self::Require(devices) => devices,
+        };
+        let id = identify();
+        let mut devices = devices
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Test d’éclairage interrompu."))?;
+        use std::collections::btree_map::Entry;
+        match devices.entry(key) {
+            Entry::Vacant(slot) if matches!(self, Self::Remember(_)) => {
+                slot.insert(id);
+                Ok(())
+            }
+            Entry::Occupied(slot) if slot.get() == &id => Ok(()),
+            _ => bail!("Le périphérique a changé pendant le test. Envoi annulé pour cette zone."),
+        }
+    }
+}
+
+fn send(req: &Value, guard: OutputGuard<'_>) -> Result<Value> {
     let mut native = req.clone();
     let map = native["colors"]
         .as_object_mut()
         .context("Zones invalides")?;
     map.retain(|k, _| ZONES[..4].contains(&k.as_str()));
     let mut results = if !map.is_empty() {
-        lighting::run(&native)?["results"]
+        lighting::guarded(&native, guard)?["results"]
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -157,7 +196,7 @@ fn send(req: &Value) -> Result<Value> {
     if req["action"] == "rgb.live" && req["settled"] != true {
         results.extend(razer::apply_live(&req["colors"]));
     } else {
-        results.extend(razer::apply(&req["colors"]));
+        results.extend(razer::apply(&req["colors"], guard));
     }
     Ok(json!({"ok":!results.is_empty()&&results.iter().all(|r|r["ok"]==true),"results":results}))
 }
@@ -189,7 +228,7 @@ fn rgb(req: &Value) -> Result<Value> {
     if req["action"] == "rgb.live" {
         let _active = Active::new();
         let _locks = output_locks(req)?;
-        return send(req);
+        return send(req, OutputGuard::Normal);
     }
     let _guard = RGB
         .try_lock()
@@ -214,8 +253,9 @@ fn rgb(req: &Value) -> Result<Value> {
                     .eq(back["colors"].as_object().unwrap().keys()),
             "Couleurs de retour à confirmer pour chaque zone"
         );
-        razer::require_known(&back["colors"])?;
-        let change = send(&start)?;
+        let devices = TestDevices::default();
+        razer::require_known(&back["colors"], &devices)?;
+        let change = send(&start, OutputGuard::Remember(&devices))?;
         if change["results"]
             .as_array()
             .unwrap()
@@ -234,14 +274,14 @@ fn rgb(req: &Value) -> Result<Value> {
             if let Some(pixels) = back["pixels"].as_object_mut() {
                 pixels.retain(|k, _| selected.get(k).is_some());
             }
-            let restore = send(&back)?;
+            let restore = send(&back, OutputGuard::Require(&devices))?;
             return Ok(
                 json!({"ok":restore["ok"]==true&&change["ok"]==true,"results":change["results"],"restore":restore}),
             );
         }
         return Ok(change);
     }
-    send(req)
+    send(req, OutputGuard::Normal)
 }
 fn startup_command(path: &Path) -> Result<String> {
     let exe = path.to_str().context("Chemin de Chroma illisible")?;
@@ -622,6 +662,38 @@ pub fn dispatch(root: &Path, req: &Value, gui: bool) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_test_guards_each_endpoint_across_disconnects() {
+        let devices = TestDevices::default();
+        let start = OutputGuard::Remember(&devices);
+        let restore = OutputGuard::Require(&devices);
+        let screen = || UsbIdentity::Hid(c"screen".to_owned(), Some("first".into()));
+        assert!(restore.check("monitor", screen).is_err());
+        start.check("monitor", screen).unwrap();
+        for id in [
+            UsbIdentity::Hid(c"other".to_owned(), Some("first".into())),
+            UsbIdentity::Hid(c"screen".to_owned(), Some("second".into())),
+            UsbIdentity::Hid(c"screen".to_owned(), None),
+        ] {
+            assert!(restore.check("monitor", || id).is_err());
+        }
+        restore.check("monitor", screen).unwrap();
+
+        // The Razer readback precedes the first write. Neither write may
+        // adopt a newly detected cable in place of the receiver.
+        let mouse = || UsbIdentity::Razer(vec![1, 2, 0]);
+        let cable = || UsbIdentity::Razer(vec![2, 3, 0]);
+        start.check("mouse", mouse).unwrap();
+        assert!(start.check("mouse", cable).is_err());
+        assert!(restore.check("mouse", cable).is_err());
+        restore.check("mouse", mouse).unwrap();
+        assert!(restore.check("dock", mouse).is_err());
+        OutputGuard::Normal
+            .check("mouse", || unreachable!())
+            .unwrap();
+    }
+
     #[test]
     fn startup_is_quoted_and_rejects_another_installation() {
         let cmd = startup_command(Path::new(r"C:\Mes applis\RustCoreChroma.exe")).unwrap();

@@ -524,6 +524,10 @@ function liveScene(keys = picked()) {
 }
 function queueLive(colors, quick = false) {
   if (!ready || closing || window.chromaSmoke) return;
+  // The working scene is local in either mode. A preview must not depend
+  // on authorising physical output to survive a restart.
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = setTimeout(() => save().catch(e => notify(e.message)), 350);
   if (!lightAccess) {
     previewStatus();
     return;
@@ -544,7 +548,7 @@ function queueLive(colors, quick = false) {
     const pixels = !quick && !muted && (sc.modes[k] || sc.mode) !== "off" && sc.pixels[k]
       ? sc.pixels[k].map(c => hex(rgb(c).map(n => n * scale))) : null;
     const options = directOptions(k === "board", pixels && S.outputMethod === "static" ? "auto" : S.outputMethod);
-    const entry = {color:colors[k], pixels, options};
+    const entry = {color:colors[k], pixels, options, generation:zoneGeneration.get(k)};
     out.pending.set(k, entry);
     if (k === "board" && outputs.has("board")) {
       const previous = outputs.get("board");
@@ -560,10 +564,23 @@ function queueLive(colors, quick = false) {
     changed.add(out);
   }
   for (const out of changed) if (!out.running) drainOutput(out);
-  clearTimeout(liveSaveTimer);
-  liveSaveTimer = setTimeout(() => save().catch(e => notify(e.message)), 350);
   previewStatus();
 }
+// A reply can be partial. Never promote a missing, repeated or unrelated
+// result to "sent", or keep the previous successful readback in its place.
+function zoneResults(colors, results) {
+  return Object.entries(colors).map(([zone, color]) => {
+    const matches = Array.isArray(results) ? results.filter(r => r?.zone === zone) : [];
+    const item = matches[0];
+    if (matches.length !== 1 || typeof item.ok !== "boolean" ||
+        (item.color != null && (!valid(item.color) || item.color.toUpperCase() !== color.toUpperCase()))) {
+      return {zone, color, status:"error", ok:false, verified:false,
+        message:"Réponse du contrôleur incomplète. Vérifie la zone avant de réessayer."};
+    }
+    return {...item, color, verified:item.ok && item.verified === true};
+  });
+}
+const zoneGeneration = new Map();
 async function drainOutput(out, settled = false) {
   out.running = true;
   let attempts = 0;
@@ -573,7 +590,8 @@ async function drainOutput(out, settled = false) {
       if (!canAcquireTower()) out.pending.clear();
     }
     while (out.pending.size) {
-      const batch = [...out.pending].filter(([k]) => zones.includes(k) && allow(k) &&
+      const batch = [...out.pending].filter(([k, entry]) => lightAccess &&
+        entry.generation === zoneGeneration.get(k) && zones.includes(k) && allow(k) &&
         (k !== "monitor" || rearEnabled));
       out.pending.clear();
       if (!batch.length) break;
@@ -595,8 +613,8 @@ async function drainOutput(out, settled = false) {
         const reply = out.id === "aura"
           ? await call("aura.apply", {colors, confirm:true})
           : await call("rgb.live", {colors, pixels, confirm:true, settled, ...options});
-        results = reply.results;
-        if (!Array.isArray(results)) throw Error("Aucun résultat du contrôleur.");
+        results = zoneResults(colors, reply?.results);
+        results = results.filter((_, i) => batch[i][1].generation === zoneGeneration.get(batch[i][0]));
         if (out.id === "board" && results.some(r => r.zone === "board" && r.status === "exclusiveRequired")) {
           towerSent = false;
           const entry = batch[0][1];
@@ -633,7 +651,8 @@ async function drainOutput(out, settled = false) {
           continue;
         }
       } catch (error) {
-        results = batch.map(([zone]) => ({zone, color:colors[zone], status:"error", ok:false, message:error.message}));
+        results = batch.filter(([k, entry]) => entry.generation === zoneGeneration.get(k))
+          .map(([zone]) => ({zone, color:colors[zone], status:"error", ok:false, message:error.message}));
       }
       for (const result of results) {
         if (result.zone === "board" && result.ok) {
@@ -642,7 +661,8 @@ async function drainOutput(out, settled = false) {
         }
         if (result.zone === "board" && out.id === "board" && directSession.active)
           towerSent = result.ok && result.status === "sent";
-        if (result.zone === "monitor" && result.ledCount) monitorLeds = result.ledCount;
+        if (result.zone === "monitor" && result.ok && Number.isInteger(result.ledCount) &&
+            result.ledCount > 0 && result.ledCount <= 20) monitorLeds = result.ledCount;
         last = [...last.filter(r => r.zone !== result.zone), result];
         // Après la commutation Gen1, réaffirmer une seule fois la dernière
         // trame sur le canal ARGB, sans relancer la commutation de la prise.
@@ -793,13 +813,14 @@ function nav() {
   };
   $("#head").innerHTML =
     `<div><h1>${pages[page][1]}</h1><div class="lead">${esc(lead[page])}</div></div><div class="row">
-    ${["home","studio","profiles","settings","display"].includes(page) ? button("lightsAccess","Power",lightAccess ? "LED en direct" : "Activer les LED…",lightAccess ? "small active" : "small primary") : ""}
+    ${["home","studio","profiles","settings","display"].includes(page) && (lightAccess || !target() || !["home","studio"].includes(page))
+      ? button("lightsAccess",lightAccess ? "LockOpen" : "Lock",lightAccess ? "LED en direct" : "Activer les LED…",lightAccess ? "small active" : "small primary") : ""}
     ${button("undo", "Undo2", "Annuler la dernière modification", "sq flat")}
     <select id="quick" aria-label="Activer un profil lumineux">${profiles()
       .map((p) => `<option ${p.name === S.active ? "selected" : ""}>${esc(p.name)}</option>`)
       .join("")}</select>
     ${button("save", "Save", "Enregistrer sous…", "sq")}
-    ${button("toggle", "Power", muted ? "Rallumer les LED" : "Éteindre les LED", muted ? "active" : "")}</div>`;
+    ${lightAccess ? button("toggle", "Power", muted ? "Rallumer les LED" : "Éteindre les LED", muted ? "active" : "") : ""}</div>`;
   $("#quick").onchange = (e) => choose(e.target.value, true);
 }
 function selectZone(k, multi) {
@@ -848,7 +869,9 @@ function inspector() {
    .join("")}</div>
  ${range("brightness", selection.length === zones.length ? "Luminosité générale" : "Luminosité des zones", selection.length === zones.length ? s.master : (s.levels[k] ?? 100))}
  <div class="spread"><small id="sync" role="status" class="row"></small>${button("nav:studio", "SlidersHorizontal", "Studio", "small flat")}</div>
- <div class="bottom">${button("resend", "RefreshCw", "Renvoyer")}${button("test", "Timer", "Tester 10 s")}${button("report", "ClipboardList", "Détail des envois", "sq flat")}</div></section>`;
+ <div class="bottom">${lightAccess
+   ? button("resend", "RefreshCw", "Renvoyer") + button("test", "Timer", "Tester 10 s") + button("report", "ClipboardList", "Détail des envois", "sq flat")
+   : button("lightsAccess", "Lock", "Activer les LED…", "primary")}</div></section>`;
 }
 function needsTowerAccess() {
   return !["relay", "direct"].includes(directSession.access) &&
@@ -860,21 +883,26 @@ function previewStatus() {
   const note = $("#liveNote");
   if (!sync && !note) return;
   const dark = muted || scene().master === 0;
-  const failed = last.filter(r => liveKeys.includes(r.zone) && !r.ok);
+  const relevant = last.filter(r => liveKeys.includes(r.zone));
+  const failed = relevant.filter(r => !r.ok);
   const towerFailed = failed.some(r => r.zone === "board");
   const state = !lightAccess ? "Aperçu · aucun envoi lumineux" : towerAccess === "asking" ? "Accès à l’éclairage de la tour…" :
-    stream ? "Diffusion active" : liveBusy() ? "Envoi en direct…" :
+    stream ? "Diffusion active" : liveBusy() ? "Envoi en direct…" : settling() ? "Confirmation en attente…" :
     towerFailed && towerAccess === "paused" ? "Accès tour en pause · Renvoyer pour reprendre" :
     (towerFailed || picked().includes("board")) && towerError ? towerError :
     towerFailed && towerAccess === "recover" ? "Tour indisponible · voir le détail des envois" :
     failed.length ? failed.map(r => label(r.zone)).join(", ") + " · échec" :
-    muted ? "LED éteintes" : dark ? "Luminosité à 0 %" :
+    relevant.length !== liveKeys.length ? "Envoi non confirmé" :
+    muted ? "Extinction demandée" : dark ? "Luminosité à 0 %" :
     picked().includes("board") && needsTowerAccess() ? "Tour · accord Windows nécessaire" :
     liveKeys.includes("board") && last.some(r => r.zone === "board" && r.ok && !r.verified)
       ? "Tour · envoi USB sans relecture" :
-    liveKeys.length ? "Couleur envoyée" : directSession.active ? "Tour prête · USB direct" : "Couleurs en direct";
+    relevant.length ? relevant.every(r => r.verified) ? "Couleur relue en USB" : "Envoi sans relecture complète" :
+    directSession.active ? "Tour prête · USB direct" : "Couleurs en direct";
   if (sync) {
-    sync.innerHTML = `<i class="dot ${dark || failed.length || state === towerError ? "amber" : ""}"></i>${esc(state)}`;
+    const kind = !lightAccess ? "preview" : dark || failed.length || state === towerError ||
+      relevant.length !== liveKeys.length ? "amber" : relevant.some(r => !r.verified) ? "preview" : "";
+    sync.innerHTML = `<i class="dot ${kind}"></i>${esc(state)}`;
     sync.title = failed.map(r => r.message).join(" ");
   }
   if (note) note.textContent = !liveBusy() && failed.length ? failed[0].message : state;
@@ -1059,7 +1087,7 @@ function studio() {
   <div class="wrap">${S.groups.map((g, i) => button("groupPick:" + i, "Layers", g.name, "small") + button("ungroup:" + i, "X", "Retirer ce groupe", "sq flat")).join("")}${button("group", "Plus", "Grouper", "small")}${button("rename", "Pencil", "Renommer", "small")}</div></section>
   <section class="pad stack"><div class="spread"><h2>Animation</h2>${button("stream", stream ? "Pause" : "Play", stream ? "Arrêter" : "Diffuser…", "small")}</div>
   <div class="row">${zones.map((k) => `<div class="grow" title="${esc(label(k))}" style="height:34px;background:var(--z-${k});border-radius:8px"></div>`).join("")}</div>
-  <p class="muted sm">Chaque réglage envoie aussitôt la couleur de l’instant. La diffusion continue des animations nécessite une session Aura compatible.</p>
+  <p class="muted sm">${lightAccess ? "Les réglages envoient la couleur de l’instant." : "Aperçu local · aucun envoi."} Une session Aura est nécessaire pour diffuser les animations.</p>
   ${["screen", "audio"].includes(m) ? button("ambient", ambient ? "Pause" : "Play", ambient ? "Couper la source" : "Activer la source locale") : ""}
   <div class="grid2">${range("speed", "Vitesse", sc.speed)}${range("shift", "Décalage", sc.shift, 360, 0, "°")}</div>
   <div class="spread"><label for="second">Seconde couleur</label><input id="second" type="color" value="${sc.second}"></div>
@@ -1177,7 +1205,8 @@ function toggleStream() {
         try {
           if (key !== lastFrame) {
             const response = await call("aura.apply", { confirm: true, colors: c });
-            if (!response.ok) throw Error(response.results.find((r) => !r.ok)?.message || "Échec Aura");
+            const failed = zoneResults(c, response?.results).find(r => !r.ok);
+            if (!response?.ok || failed) throw Error(failed?.message || "Échec Aura");
             lastFrame = key;
           }
           if (stream === task) task.timer = setTimeout(frame, 200);
@@ -1275,6 +1304,12 @@ async function transmit(colors, test = false, restore = {}, dark = muted) {
   if (!lightAccess) throw Error("Active les envois lumineux avant de transmettre la scène.");
   if (!rearEnabled && Object.hasOwn(colors,"monitor")) throw Error("Le dos de l’écran est exclu des envois.");
   if (busy || liveBusy() || settling()) throw Error("Envoi en cours");
+  const targets = Object.keys(colors).map(k => [k, zoneGeneration.get(k)]);
+  const checkTargets = () => {
+    if (targets.some(([k, generation]) => !zones.includes(k) || zoneGeneration.get(k) !== generation))
+      throw Error("Les appareils ont changé. Vérifie la sélection et les couleurs avant de réessayer.");
+  };
+  checkTargets();
   busy = true;
   stopStream();
   let results = [];
@@ -1304,7 +1339,8 @@ async function transmit(colors, test = false, restore = {}, dark = muted) {
       );
     if (Object.keys(via).length) {
       let r = await call("aura.apply", { colors: via, confirm: true });
-      results.push(...r.results);
+      checkTargets();
+      results.push(...zoneResults(via, r.results));
     }
     if (Object.keys(direct).length) {
       const r = await call(test ? "rgb.test" : "rgb.apply", {
@@ -1315,11 +1351,17 @@ async function transmit(colors, test = false, restore = {}, dark = muted) {
         restore,
         ...directOptions(!!direct.board, pixels.board && S.outputMethod==="static" ? "auto" : S.outputMethod),
       });
-      results.push(...r.results);
-      const count = r.results.find((r) => r.zone === "monitor")?.ledCount;
-      if (count > 0 && count <= 20) monitorLeds = count;
-      if (r.restore)
-        results.push(...r.restore.results.map((x) => ({ ...x, message: "Retour · " + x.message })));
+      checkTargets();
+      const confirmed = zoneResults(direct, r.results);
+      results.push(...confirmed);
+      const count = confirmed.find((r) => r.zone === "monitor" && r.ok)?.ledCount;
+      if (Number.isInteger(count) && count > 0 && count <= 20) monitorLeds = count;
+      if (test) {
+        const returning = Object.fromEntries(confirmed.filter(r => r.ok)
+          .map(({zone}) => [zone, restore[zone]]));
+        results.push(...zoneResults(returning, r.restore?.results)
+          .map(x => ({ ...x, message: "Retour · " + x.message })));
+      }
     }
     last = results;
     return results;
@@ -1891,6 +1933,8 @@ const meterKeys = [
   ["pump_rpm", "Pompe", "Fan", "tr/min"],
 ];
 let fullMeters, miniMeters;
+// Four meters share these exact SVG coordinates. Cache at most 32 widths.
+const sparkX = [];
 function createMeters(compact) {
   // The footer and mini view live outside the page replaced by render().
   const container = compact ? $("#mini") : $("#meters");
@@ -1911,8 +1955,18 @@ function createMeters(compact) {
 }
 function drawMeters() {
   if (hidden || document.hidden) return;
+  const finite = Number.isFinite;
   const meters = mini ? (miniMeters ??= createMeters(true)) : (fullMeters ??= createMeters(false));
-  const recent = mini ? null : history.slice(-32);
+  const end = history.length;
+  let first = Math.max(0, end - 32);
+  // Match the monitor's segment boundaries after sleep or a clock adjustment.
+  if (!mini) for (let i = end - 1; i > first; --i) {
+    const gap = history[i].timestamp - history[i - 1].timestamp;
+    if (gap < 0 || gap > 10000) {
+      first = i;
+      break;
+    }
+  }
   for (const [i, [k, title, , unit]] of meterKeys.entries()) {
     const {node, value, reason, line} = meters[i];
     const v = sample[k], hint = sample.reasons?.[k] || title;
@@ -1923,12 +1977,29 @@ function drawMeters() {
     const detail = valid ? "" : k === "cpu_temp" && Number.isFinite(sample.cpu_load)
       ? " Charge " + Math.round(sample.cpu_load) + " %" : " Indisponible";
     if (reason.textContent !== detail) reason.textContent = detail;
-    const a = recent.map(r => r[k]).filter(Number.isFinite);
-    const display = a.length > 1 ? "" : "none";
+    // Filtering missing values would join both sides of a disconnection.
+    // Draw only the contiguous tail and avoid allocating three arrays per meter.
+    let start = end, min = Infinity, max = -Infinity;
+    while (start > first) {
+      const value = history[start - 1][k];
+      if (!finite(value)) break;
+      if (value < min) min = value;
+      if (value > max) max = value;
+      --start;
+    }
+    const count = end - start;
+    const display = count > 1 ? "" : "none";
     if (line.ownerSVGElement.style.display !== display) line.ownerSVGElement.style.display = display;
-    if (a.length < 2) continue;
-    const min = Math.min(...a), range = Math.max(3, Math.max(...a) - min);
-    const points = a.map((v, i) => `${i * 90 / (a.length - 1)},${26 - (v - min) * 21 / range}`).join(" ");
+    if (count < 2) {
+      if (line.hasAttribute("points")) line.removeAttribute("points");
+      continue;
+    }
+    const xs = sparkX[count] ??= Array.from({length:count}, (_, j) => (j ? " " : "") + j * 90 / (count - 1) + ",");
+    const range = Math.max(3, max - min);
+    let points = "";
+    for (let j = start; j < end; j++) {
+      points += xs[j - start] + (26 - (history[j][k] - min) * 21 / range);
+    }
     if (line.getAttribute("points") !== points) line.setAttribute("points", points);
   }
 }
@@ -2037,6 +2108,29 @@ async function refresh(checked) {
     call("direct.status").catch(() => ({})),
     call("cam_direct.status").catch(() => ({})),
   ]);
+  // Forget both receipts and delayed writes when an endpoint disappears
+  // or is replaced. A late reply cannot confirm a newly attached device.
+  const identity = (d, k) => d.devices.filter(item => item.zones.includes(k))
+    .map(item => JSON.stringify([item.id, item.usb, item.name])).sort().join();
+  for (const k of zones) {
+    if (identity(inv, k) === identity(a, k)) continue;
+    zoneGeneration.set(k, (zoneGeneration.get(k) || 0) + 1);
+    for (const out of outputs.values()) {
+      out.pending.delete(k);
+      out.final.delete(k);
+    }
+    if (stream?.keys?.includes(k)) stopStream();
+    if (k === "board") towerSent = false;
+    if (k === "monitor") monitorLeds = 0;
+    if (["mouse","keyboard","dock"].includes(k)) {
+      ++razerRead;
+      razer.ready = false;
+      if (razer.lights) delete razer.lights[k];
+      if (razer.lastRead) razer.lastRead = razer.lastRead.filter(r => r.zone !== k);
+    }
+    liveKeys = liveKeys.filter(key => key !== k);
+    last = last.filter(result => result.zone !== k);
+  }
   inv = a;
   status = b;
   aura = c;
@@ -2700,7 +2794,7 @@ function directOptions(board, method=S.outputMethod, n=S.boardLeds) {
 }
 function lightsToolbar(){
   return `<div class="lightbar">
-  ${zones.includes("board")?button("quickLight:board","PcCase","Allumer la tour","small"):""}
+  ${zones.includes("board")?button("quickLight:board","PcCase",lightAccess ? "Allumer la tour" : "Couleur de la tour","small"):""}
   ${hasDisplay()?button("showFront","Monitor","Logo et pied","small"):""}
   ${zones.includes("ring")?button("quickLight:kraken","Droplets","Kraken","small"):""}
   ${zones.includes("board")?button("syncTower:custom","Palette","Couleur commune","small"):""}
