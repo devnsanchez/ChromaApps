@@ -140,7 +140,7 @@ node --test tests/access.cjs tests/window.cjs tests/discovery.cjs
 .\scripts\package.ps1 -Dist .\update-out
 ```
 
-Pour le MSI, utiliser WiX 5 avec `-Wix` et le chemin de son `wix.dll` ou placer `wix.exe` dans le PATH. Les fichiers d’icônes sont déjà fournis, leur régénération facultative utilise Node, Sharp et Lucide. [Licence des pictogrammes](docs/LICENSE-Lucide.txt)
+Pour le MSI, utiliser WiX 5 avec `-Wix` et le chemin de son `wix.dll` ou placer `wix.exe` dans le PATH. Les fichiers d’icônes sont déjà fournis. Le [script de génération facultatif](scripts/assets.cjs) utilise Node, `@resvg/resvg-js` et Lucide. [Licence des pictogrammes](docs/LICENSE-Lucide.txt)
 
 - `RustCoreChroma.exe --self-test` ouvre une WebView2 isolée et invisible, parcourt les neuf écrans puis écrit `%LOCALAPPDATA%\RustCore Chroma\self-test.json`. Lire la propriété `ok`. Aucun envoi de réglage matériel.
 - `cargo test --release --lib resolve_kraken_without_opening_it -- --ignored` nécessite un Kraken X2 présent et lit uniquement les références PnP.
