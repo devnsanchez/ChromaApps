@@ -21,6 +21,16 @@ const html = read("ui/index.html")
     page.on("pageerror", e => errors.push(e.message));
     await page.emulateMedia({media:"screen"});
     await page.setContent(html);
+    const favicon = await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="icon"]');
+      const image = new Image();
+      image.src = link.href;
+      await image.decode();
+      const brand = document.querySelector(".brand svg");
+      return image.naturalWidth > 0 && link.href ===
+        "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(brand));
+    });
+    assert.ok(favicon, "The favicon must use the current embedded symbol");
     await page.evaluate(() => {
       zones = ["board","ring","logo","keyboard","mouse","dock"];
       inv = {devices:zones.map(id => ({id, name:names[id], zones:[id]})), conflicts:[], displays:[]};

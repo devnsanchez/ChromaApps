@@ -9,5 +9,18 @@
 <nav id="menu"></nav><div class="grow"></div><nav id="sub"></nav><div id="engine"></div></aside>
 <div id="space"><header id="head"></header><main id="main"></main><footer id="meters"></footer></div>
 <div id="mini"></div><dialog id="dialog"></dialog><div id="toast" role="status"></div>
+<script>
+// Keep the WebView icon tied to the exact symbol embedded by build.rs.
+{
+  const mark = document.querySelector(".brand svg");
+  if (mark) {
+    const icon = document.createElement("link");
+    icon.rel = "icon";
+    icon.type = "image/svg+xml";
+    icon.href = "data:image/svg+xml," + encodeURIComponent(new XMLSerializer().serializeToString(mark));
+    document.head.append(icon);
+  }
+}
+</script>
 <script>/*ICONS*/</script><script>/*RIG*/</script><script>/*COOL*/</script><script>/*MONITOR*/</script><script>/*APP*/</script></body></html>
 
