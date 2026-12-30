@@ -1,6 +1,8 @@
 # RustCore Chroma 1.0.0
 
-> Version candidate en essais privés. Les essais matériels sur banc et la diffusion de la 1.0 restent en attente. Utilisez le simulateur. L’installateur proposé peut correspondre à une version antérieure. Vérifiez la signature de l’éditeur avant installation. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
+> **[Préversion 1.0.0 pour Windows x64](https://github.com/devnsanchez/RustCore-Chroma/releases/tag/windows-3b91e319171230ee85fa0b86dab07e6c411822a3)** · Installateur non signé, réservé aux essais sur un profil de test. RustApps conserve la version stable 0.3.20. En cas d’alerte, gardez les protections de Windows actives.
+>
+> Les [essais sur Windows Server 2025 x64](https://github.com/devnsanchez/RustCore-Chroma/actions/runs/52739320367) ont validé l’installation neuve et la mise à niveau depuis la 0.3.20 avec données fictives. Utilisez le simulateur. La reprise après une déconnexion USB reste à tester sur banc. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
 ## Nouveautés de la version candidate
 
