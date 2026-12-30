@@ -17,19 +17,19 @@ RustCore Chroma permet de **régler l’éclairage du PC et de suivre son refroi
 
 Dans **Mon installation**, sélectionne une zone sur le dessin ou dans la liste sous l’aperçu. Vérifie la couleur avant d’autoriser l’envoi aux LED. Pour découvrir le refroidissement, commence avec le simulateur.
 
-> **[Préversion 1.0.0 pour Windows x64](https://github.com/devnsanchez/RustCore-Chroma/releases/tag/windows-3b91e319171230ee85fa0b86dab07e6c411822a3)** · Installateur non signé, réservé aux essais sur un profil de test. RustApps conserve la version stable 0.3.20. En cas d’alerte, gardez les protections de Windows actives.
+> **[Version stable 1.0.0 pour Windows x64](https://github.com/devnsanchez/RustCore-Chroma/releases/tag/windows-3b91e319171230ee85fa0b86dab07e6c411822a3)** · Installateur non signé. Dans RustApps 1.2.15, choisis **Installer** ou **Mettre à jour**. Pour une installation manuelle, vérifie le SHA-256 indiqué sur la page de téléchargement. En cas d’alerte, arrête l’installation et garde les protections Windows actives.
 >
 > Les [essais sur Windows Server 2025 x64](https://github.com/devnsanchez/RustCore-Chroma/actions/runs/52739320367) ont validé l’installation neuve et la mise à niveau depuis la 0.3.20 avec données fictives. Utilisez le simulateur. La reprise après une déconnexion USB reste à tester sur banc. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
-## Nouveautés de la version candidate
+## Nouveautés de la version 1.0.0
 
 La nouvelle icône identifie Chroma dans la suite. L’aperçu enregistre la scène de travail localement. Les commandes d’envoi apparaissent après autorisation. L’interface distingue les envois des couleurs effectivement relues et écarte les réponses tardives après un changement d’appareil détecté. Le test de dix secondes annule la restauration sur une interface USB différente. Le bandeau de mesures interrompt le tracé en cas de perte de sonde ou de rupture des relevés.
 
-[Essais de la candidate et limites](docs/essais-1.0.0.md)
+[Essais de la version 1.0.0 et limites](docs/essais-1.0.0.md)
 
 ## Installation
 
-Installe le MSI Windows 11 x64 depuis RustApps ou les [publications GitHub](https://github.com/devnsanchez/RustCore-Chroma/releases). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
+Installe le MSI Windows 11 x64 depuis RustApps 1.2.15 ou la [page de téléchargement](https://github.com/devnsanchez/RustCore-Chroma/releases/latest). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
 
 ## Identifier les outils disponibles
 
