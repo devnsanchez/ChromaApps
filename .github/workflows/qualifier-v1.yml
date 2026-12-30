@@ -1,0 +1,87 @@
+name: Qualification Windows de RustCore-Chroma 1.0.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      verified_sha256:
+        description: SHA-256 du paquet 1.0.0 contrôlé avant les essais
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  qualify:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'devnsanchez/RustCore-Chroma' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, upgrade]
+    # Seule la lecture du brouillon exige le droit de publication GitHub.
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      MODE: ${{ matrix.mode }}
+      EXPECTED: ${{ inputs.verified_sha256 }}
+      CANDIDATE: 'RustPilot-chroma-1.0.0-windows-x64.msi'
+      REVISION: '3b91e319171230ee85fa0b86dab07e6c411822a3'
+    steps:
+      - name: Vérifier les sources et le banc sans identifiants
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED -ne '3a38451719788c7ce87eb6178f2ccb818c91144e6c46b5380b2f90a794995935' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'Banc ou paquet incorrect.' }
+          git -c credential.helper= -c credential.interactive=false clone --no-tags --single-branch --branch main --filter=blob:none --no-checkout https://github.com/devnsanchez/RustCore-Chroma.git .
+          if ($LASTEXITCODE) { throw 'Sources inaccessibles.' }
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -or $revision -cne $env:GITHUB_SHA) { throw 'Révision inattendue.' }
+          git merge-base --is-ancestor $env:REVISION HEAD
+          if ($LASTEXITCODE) { throw 'Origine du candidat incorrecte.' }
+          $changes = @(git diff --name-only $env:REVISION HEAD)
+          if ($LASTEXITCODE -or $changes.Count -ne 2 -or
+              $changes -cnotcontains '.github/workflows/qualifier-v1.yml' -or
+              $changes -cnotcontains '.github/qualifier-v1.ps1') { throw 'Les sources du produit ont changé.' }
+          git checkout HEAD -- .github/qualifier-v1.ps1
+          if ($LASTEXITCODE) { throw 'Banc inaccessible.' }
+      - name: Extraire le paquet exact du brouillon
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Brouillon inaccessible.' }
+          $draft = @($releases | Where-Object tag_name -CEQ 'windows-3b91e319171230ee85fa0b86dab07e6c411822a3')
+          if ($draft.Count -ne 1 -or !$draft[0].draft -or $draft[0].prerelease -or
+              $draft[0].target_commitish -cne $env:REVISION) { throw 'Origine du paquet incorrecte.' }
+          $asset = @($draft[0].assets | Where-Object name -CEQ $env:CANDIDATE)
+          if ($asset.Count -ne 1 -or $asset[0].state -cne 'uploaded' -or $asset[0].id -notmatch '^[0-9]+$' -or
+              $asset[0].digest -cne 'sha256:3a38451719788c7ce87eb6178f2ccb818c91144e6c46b5380b2f90a794995935') { throw 'Fichier inattendu.' }
+          $file = Join-Path $env:RUNNER_TEMP $env:CANDIDATE
+          if (Test-Path -LiteralPath $file) { throw 'Destination occupée.' }
+          gh api -H 'Accept: application/octet-stream' "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset[0].id)" > $file
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $file).Length -ne $asset[0].size -or
+              (Get-FileHash -LiteralPath $file).Hash -ne $env:EXPECTED) { throw 'Fichier altéré.' }
+      - name: Contrôler le profil, les raccourcis et le programme installé
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $params = @{
+            App = 'chroma'
+            Mode = $env:MODE
+            Package = Join-Path $env:RUNNER_TEMP $env:CANDIDATE
+            Version = '1.0.0'
+            Sha256 = $env:EXPECTED
+            ExeSha256 = '466ed7517e71c0a53891726d667405fb447e6a6b31bb5b5582972531635fbcad'
+          }
+          if ($env:MODE -ceq 'upgrade') {
+            $params.PreviousPackage = Join-Path $env:RUNNER_TEMP 'RustPilot-chroma-0.3.20-windows-x64.msi'
+            $params.PreviousVersion = '0.3.20'
+            $params.PreviousSha256 = '358369ab3e7864d6fe463fb05bb99cd89678c63ef8e8c773333cb3db3142050d'
+            if (Test-Path -LiteralPath $params.PreviousPackage) { throw 'Destination occupée.' }
+            Invoke-WebRequest -Uri 'https://github.com/devnsanchez/RustCore-Chroma/releases/download/windows-c3e2c9828e6d2a56cc73cde8b9b92198a7c2ae7e/RustPilot-chroma-0.3.20-windows-x64.msi' -OutFile $params.PreviousPackage -MaximumRetryCount 2
+          }
+          & ./.github/qualifier-v1.ps1 @params
