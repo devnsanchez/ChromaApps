@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Version non reconnue.' }
-$expected = "RustPilot-chroma-$Version-windows-x64.msi"
+$expected = "RustPilot-chroma-$Version-windows-x64-setup.exe"
 $file = Get-Item -LiteralPath $Path -Force
 if ($file.Name -cne $expected -or $file.PSIsContainer -or $file.Length -lt 4096 -or
     ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Installateur non reconnu.' }
@@ -30,44 +30,61 @@ if ($toolSig.Status -ne 'Valid' -or $toolSig.SignerCertificate.Subject -notmatch
 function Get-PublisherFingerprint($Certificate) {
     $Certificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()
 }
-if (!$VerifyOnly) {
-    if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
-        throw 'Fichier déjà signé ou endommagé.'
-    }
-    if ($ci) {
-        if ($env:RUSTSUITE_ESIGNER_ID -notmatch '\A[A-Za-z0-9._-]{1,128}\z' -or
-            $env:RUSTSUITE_ESIGNER_STORE -notmatch '\A[^|\r\n]+\|[^\r\n]+\z' -or
-            [string]::IsNullOrWhiteSpace($env:RUSTSUITE_ESIGNER_TOTP)) { throw 'Accès eSigner incomplet.' }
-        $jar = Join-Path $env:RUNNER_TEMP 'rustsuite-jsign-7.7.jar'
-        Invoke-WebRequest 'https://github.com/ebourg/jsign/releases/download/7.7/jsign-7.7.jar' -OutFile $jar
-        if ((Get-FileHash -LiteralPath $jar).Hash -ne '61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1') {
-            throw 'Outil de signature différent de la référence.'
+function Confirm-Signature([IO.FileInfo]$file) {
+    if (!$VerifyOnly) {
+        if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
+            throw 'Fichier déjà signé ou endommagé.'
         }
-        $java = (Get-Command java.exe -CommandType Application | Select-Object -First 1).Source
-        $options = @('-jar', $jar, 'sign', '--storetype', 'ESIGNER', '--alias', $env:RUSTSUITE_ESIGNER_ID,
-            '--storepass', 'env:RUSTSUITE_ESIGNER_STORE', '--keypass', 'env:RUSTSUITE_ESIGNER_TOTP',
-            '--alg', 'SHA-256', '--tsmode', 'RFC3161', '--tsaurl', 'http://ts.ssl.com')
-        & $java @options $file.FullName *> $null
-    } else {
-        $cert = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
-            $_.HasPrivateKey -and (Get-PublisherFingerprint $_) -eq $pin -and
-            $_.Subject -ne $_.Issuer -and $_.Verify()
-        })
-        if ($cert.Count -ne 1) { throw 'Certificat éditeur indisponible.' }
-        & $tool.FullName sign /q /s My /sha1 $cert[0].Thumbprint /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 $file.FullName
+        if ($ci) {
+            if ($env:RUSTSUITE_ESIGNER_ID -notmatch '\A[A-Za-z0-9._-]{1,128}\z' -or
+                $env:RUSTSUITE_ESIGNER_STORE -notmatch '\A[^|\r\n]+\|[^\r\n]+\z' -or
+                [string]::IsNullOrWhiteSpace($env:RUSTSUITE_ESIGNER_TOTP)) { throw 'Accès eSigner incomplet.' }
+            $jar = Join-Path $env:RUNNER_TEMP 'rustsuite-jsign-7.7.jar'
+            Invoke-WebRequest 'https://github.com/ebourg/jsign/releases/download/7.7/jsign-7.7.jar' -OutFile $jar
+            if ((Get-FileHash -LiteralPath $jar).Hash -ne '61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1') {
+                throw 'Outil de signature différent de la référence.'
+            }
+            $java = (Get-Command java.exe -CommandType Application | Select-Object -First 1).Source
+            $options = @('-jar', $jar, 'sign', '--storetype', 'ESIGNER', '--alias', $env:RUSTSUITE_ESIGNER_ID,
+                '--storepass', 'env:RUSTSUITE_ESIGNER_STORE', '--keypass', 'env:RUSTSUITE_ESIGNER_TOTP',
+                '--alg', 'SHA-256', '--tsmode', 'RFC3161', '--tsaurl', 'http://ts.ssl.com')
+            & $java @options $file.FullName *> $null
+        } else {
+            $cert = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
+                $_.HasPrivateKey -and (Get-PublisherFingerprint $_) -eq $pin -and
+                $_.Subject -ne $_.Issuer -and $_.Verify()
+            })
+            if ($cert.Count -ne 1) { throw 'Certificat éditeur indisponible.' }
+            & $tool.FullName sign /q /s My /sha1 $cert[0].Thumbprint /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 $file.FullName
+        }
+        if ($LASTEXITCODE) { throw 'Échec de la signature.' }
     }
-    if ($LASTEXITCODE) { throw 'Échec de la signature.' }
+    $guard = [IO.File]::Open($file.FullName, 'Open', 'Read', 'Read')
+    try {
+        $s = Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or !$s.TimeStamperCertificate -or
+            !$s.SignerCertificate -or $s.SignerCertificate.Subject -eq $s.SignerCertificate.Issuer -or
+            (Get-PublisherFingerprint $s.SignerCertificate) -ne $pin -or
+            '1.3.6.1.5.5.7.3.3' -notin @($s.SignerCertificate.EnhancedKeyUsageList.ObjectId)) {
+            throw 'Signature, horodatage ou éditeur non conforme.'
+        }
+        & $tool.FullName verify /q /pa /all /tw $file.FullName | Out-Null
+        if ($LASTEXITCODE) { throw 'Vérification de la signature impossible.' }
+        (Get-FileHash -InputStream $guard -Algorithm SHA256).Hash.ToLowerInvariant()
+    } finally { $guard.Dispose() }
 }
-$guard = [IO.File]::Open($file.FullName, 'Open', 'Read', 'Read')
-try {
-    $s = Get-AuthenticodeSignature -LiteralPath $file.FullName
-    if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode' -or !$s.TimeStamperCertificate -or
-        !$s.SignerCertificate -or $s.SignerCertificate.Subject -eq $s.SignerCertificate.Issuer -or
-        (Get-PublisherFingerprint $s.SignerCertificate) -ne $pin -or
-        '1.3.6.1.5.5.7.3.3' -notin @($s.SignerCertificate.EnhancedKeyUsageList.ObjectId)) {
-        throw 'Signature, horodatage ou éditeur non conforme.'
-    }
-    & $tool.FullName verify /q /pa /all /tw $file.FullName | Out-Null
-    if ($LASTEXITCODE) { throw 'Vérification de la signature impossible.' }
-    (Get-FileHash -InputStream $guard -Algorithm SHA256).Hash.ToLowerInvariant()
-} finally { $guard.Dispose() }
+
+# Le moteur mis en cache et le conteneur distribué ont chacun leur signature.
+$wix = & "$PSScriptRoot\Get-Wix.ps1"
+$work = [IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot ("..\target\burn-sign-" + [guid]::NewGuid().ToString('N')))).FullName
+$engine = Join-Path $work 'ChromaEngine.exe'
+& dotnet $wix burn detach $file.FullName -engine $engine | Out-Host
+if ($LASTEXITCODE) { throw 'Extraction du moteur impossible.' }
+$null = Confirm-Signature (Get-Item -LiteralPath $engine)
+if (!$VerifyOnly) {
+    $rebuilt = Join-Path $work $expected
+    & dotnet $wix burn reattach $file.FullName -engine $engine -o $rebuilt | Out-Host
+    if ($LASTEXITCODE) { throw 'Assemblage du programme signé impossible.' }
+    Copy-Item -LiteralPath $rebuilt -Destination $file.FullName -Force
+}
+Confirm-Signature $file

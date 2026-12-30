@@ -26,9 +26,19 @@ L’export CSV porte sur les 1 200 derniers relevés au maximum, toutes les troi
 | `cpu_temp`, ventilateurs du boîtier | Lecture ACPI directe sur la B550-F reconnue, ou services ASUS en secours. `cpu_rpm`, `cpu_opt_rpm`, `cha1_rpm`, `cha2_rpm`, `cha3_rpm`, `aio_rpm` correspondent aux prises de la carte. Une absence reste vide. |
 | `liquid_temp`, `pump_rpm`, `fan_rpm`, `firmware` | Kraken X2 uniquement. Température du liquide et retour de vitesse de la pompe et du groupe de ventilateurs raccordés au Kraken. La taille du radiateur ne se déduit pas de l’identifiant USB partagé. |
 
+### Lecture automatique de la température CPU
+
+Depuis la version 1.0.5, le programme d’installation de Chroma installe aussi le lecteur des sondes. Sur une carte compatible, Chroma vérifie son chemin, son compte et son mode de démarrage avant de proposer le suivi sans nouvelle demande Windows. La température s’affiche dès la première mesure valide. Le choix d’un autre graphique reste prioritaire pendant la session.
+
+Le service **RustCore Chroma - Lecture des sondes CPU** démarre à la demande des comptes Windows en session interactive. Il lit la température CPU et les six vitesses de la carte mère puis s’arrête après 20 secondes sans demande. Il ne règle aucun ventilateur. La régulation garde ses propres autorisations et ses propres sondes. La désinstallation de **RustCore Chroma** supprime le service.
+
+**LED et refroidissement** ouvre les commandes pour la session. **Terminer la session** dans Refroidissement ferme l’assistant partagé. En cas d’échec du lecteur, Chroma réessaie à chaque relevé. Pour restaurer un composant manquant, utilise **Réparer** dans le programme d’installation. L’activation séparée reste possible avec les anciennes installations.
+
 ### Limites CPU et boîtier
 
-Pour autoriser le moteur à demander les droits Windows, ouvre **Refroidissement → Mesures du PC → Autoriser l’accès avancé**. Sur la ROG STRIX B550-F GAMING non Wi-Fi, Chroma contrôle le fabricant, le modèle, le fournisseur Windows ACPI et la puce Nuvoton D42B. Il utilise ASUSHW pour lire les sondes sans dépendre des services AXSP et FanControlService. Ces services peuvent servir de secours tant que le gestionnaire ASUS est actif. Une CLI lancée séparément ne reçoit pas les droits de la fenêtre.
+Sur la ROG STRIX B550-F GAMING non Wi-Fi, Chroma contrôle le fabricant, le modèle, le fournisseur Windows ACPI et la puce Nuvoton D42B. Il utilise ASUSHW pour lire les sondes sans dépendre des services AXSP et FanControlService. Ces services peuvent servir de secours tant que le gestionnaire ASUS est actif. Après un refus d’accès aux services, Chroma attend une minute avant de retenter la lecture ordinaire. Aucune demande de droits ne s’ouvre automatiquement.
+
+La CLI ne récupère pas les droits de la fenêtre. Elle peut utiliser le même service de lecture automatique. Dans `sensors`, `board_automatic: true` confirme la réception d’une mesure valide du service. Le client vérifie le processus actif et l’âge du relevé. En l’absence de mesure, la température reste à `null`. Si une autorisation est nécessaire, `board_access_required` vaut `true`. Le champ `board_auto_available` indique que l’installation peut être proposée. Les champs `board_diagnostic` et `board_auto_error` précisent les éventuels échecs.
 
 Le champ `board_provider` vaut `acpi` en accès direct. `cpu_sensor` identifie TSI0 ou CPUTIN, la sonde de la carte près du processeur. Chroma retient la plus élevée des températures valides et refuse une valeur TSI0 hors plage. Une rotation à zéro peut aussi correspondre à un câble sans retour de vitesse. Un signal de pompe reporté sur une prise ne prouve pas qu’elle commande cette pompe.
 

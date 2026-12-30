@@ -11,6 +11,34 @@ const PLACEHOLDER: &str = "S-1-0-0";
 const ACL_SQL: &str = "SELECT * FROM `MsiLockPermissionsEx`";
 const OWNER_SQL: &str = "SELECT * FROM `LaunchCondition`";
 
+#[derive(Clone, Copy)]
+pub(super) enum Package {
+    Aura,
+    Sensors,
+}
+
+impl Package {
+    fn service(self) -> &'static str {
+        match self {
+            Self::Aura => "RustCoreChromaAura",
+            Self::Sensors => "RustCoreChromaSensors",
+        }
+    }
+
+    fn template(self) -> &'static [u8] {
+        match self {
+            Self::Aura => TEMPLATE,
+            Self::Sensors => SENSORS,
+        }
+    }
+
+    fn access_mask(self) -> &'static str {
+        match self {
+            Self::Aura => "0x00000135",
+            Self::Sensors => "0x00000115",
+        }
+    }
+}
 fn account_sid() -> Result<String> {
     let mut handle = null_mut();
     let mut len = 0;
@@ -74,7 +102,7 @@ impl Drop for Msi {
 fn check(code: u32) -> Result<()> {
     ensure!(
         code == ERROR_SUCCESS,
-        "Préparation du composant ASUS impossible (Windows Installer {code})."
+        "Préparation du composant impossible (Windows Installer {code})."
     );
     Ok(())
 }
@@ -125,13 +153,13 @@ impl Msi {
         check(unsafe { MsiViewModify(view.0, MSIMODIFY_REPLACE, self.0) })
     }
 
-    fn owner(&self, sid: &str, change: bool) -> Result<()> {
+    fn owner(&self, sid: &str, change: bool, package: Package) -> Result<()> {
         let expected = if change { PLACEHOLDER } else { sid };
         let mut seen = 0u8;
         self.rows(ACL_SQL, |view, row| {
             let sddl = row.field(4)?;
             let (flag, mask) = match row.field(1)?.as_str() {
-                "RelayServiceAcl" => (1, "0x00000135"),
+                "RelayServiceAcl" => (1, package.access_mask()),
                 "RelayDirectoryAcl" => (2, "0x001200A9"),
                 "RelayFileAcl" => (4, "0x001200A9"),
                 _ => bail!("Autorisation MSI inattendue."),
@@ -165,11 +193,11 @@ impl Msi {
     }
 }
 
-fn configure(path: &Path, sid: &str) -> Result<std::fs::File> {
+fn configure(path: &Path, sid: &str, package: Package) -> Result<std::fs::File> {
     ensure!(individual(sid), "Un compte Windows individuel est requis.");
     {
         let db = Msi::db(path, true)?;
-        db.owner(sid, true)?;
+        db.owner(sid, true, package)?;
         check(unsafe { MsiDatabaseCommit(db.0) })?;
     }
     // Deny writes and replacement before the final readback and throughout
@@ -179,14 +207,14 @@ fn configure(path: &Path, sid: &str) -> Result<std::fs::File> {
         .share_mode(FILE_SHARE_READ)
         .open(path)?;
     let db = Msi::db(path, false)?;
-    db.owner(sid, false)?;
+    db.owner(sid, false, package)?;
     let mut names = Vec::new();
     db.rows("SELECT `Name` FROM `ServiceInstall`", |_, row| {
         names.push(row.field(1)?);
         Ok(())
     })?;
     ensure!(
-        names == ["RustCoreChromaAura"],
+        names == [package.service()],
         "Service inattendu dans le paquet."
     );
     db.rows("SELECT `Name` FROM `_Tables`", |_, row| {
@@ -199,13 +227,13 @@ fn configure(path: &Path, sid: &str) -> Result<std::fs::File> {
     Ok(file)
 }
 
-pub(super) fn prepare(path: &Path) -> Result<std::fs::File> {
+pub(super) fn prepare(path: &Path, package: Package) -> Result<std::fs::File> {
     use std::io::Write;
     let mut fresh = std::fs::File::create_new(path)?;
-    fresh.write_all(TEMPLATE)?;
+    fresh.write_all(package.template())?;
     fresh.sync_all()?;
     drop(fresh);
-    configure(path, &account_sid()?)
+    configure(path, &account_sid()?, package)
 }
 
 #[cfg(test)]
@@ -226,26 +254,35 @@ mod tests {
     }
     #[test]
     fn bundled_package_is_personalised_and_reopened_without_installing() -> Result<()> {
-        if TEMPLATE.is_empty() {
+        verify_package(Package::Aura)?;
+        verify_package(Package::Sensors)
+    }
+    fn verify_package(package: Package) -> Result<()> {
+        if package.template().is_empty() {
             return Ok(());
         }
         let folder = tempfile::tempdir()?;
         let path = folder.path().join("test.msi");
-        let hold = prepare(&path)?;
+        let hold = prepare(&path, package)?;
         assert!(OpenOptions::new().write(true).open(&path).is_err());
         let sid = account_sid()?;
         let db = Msi::db(&path, false)?;
-        db.owner(&sid, false)?;
-        assert!(db.owner(PLACEHOLDER, false).is_err());
+        db.owner(&sid, false, package)?;
+        assert!(db.owner(PLACEHOLDER, false, package).is_err());
+        let other = match package {
+            Package::Aura => Package::Sensors,
+            Package::Sensors => Package::Aura,
+        };
+        assert!(db.owner(&sid, false, other).is_err());
         let mut services = Vec::new();
         db.rows("SELECT `Name` FROM `ServiceInstall`", |_, r| {
             services.push(r.field(1)?);
             Ok(())
         })?;
-        assert_eq!(services, ["RustCoreChromaAura"]);
+        assert_eq!(services, [package.service()]);
         drop(db);
         drop(hold);
-        assert!(configure(&path, &sid).is_err());
+        assert!(configure(&path, &sid, package).is_err());
         Ok(())
     }
 }

@@ -1,0 +1,57 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- MsiLockPermissionsEx requiert un SID littéral. Le modèle neutre
+       utilise S-1-0-0 et ne peut pas être installé tel quel. -->
+  <?ifdef BundleVersion?>
+    <!-- Comptes connectés en session interactive, sans identifiant personnel. -->
+    <?define OwnerSid="IU" ?>
+    <?define SensorVersion="$(var.BundleVersion)" ?>
+  <?else?>
+    <?define OwnerSid="$(env.CHROMA_SENSORS_OWNER_SID)" ?>
+    <?define SensorVersion="1.0.0" ?>
+  <?endif?>
+  <Package Name="RustCore Chroma - Lecture des sondes CPU"
+           Manufacturer="RustCore" Version="$(var.SensorVersion)" Language="1036" Codepage="1252"
+           UpgradeCode="B5E21635-9EE8-4B3B-ACC8-37439964467B"
+           Scope="perMachine" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="Lecture locale de la température CPU et des vitesses de la carte mère" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Une version plus récente du lecteur de sondes est déjà installée." />
+    <?ifndef BundleVersion?>
+    <Launch Condition="Installed OR UserSID = &quot;$(var.OwnerSid)&quot;"
+            Message="Ce paquet est réservé au compte Windows pour lequel il a été créé." />
+    <?endif?>
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="SensorsDirectory" Name="RustCore Chroma Sensors">
+        <Component Id="SensorsReader" Guid="49DAB481-CE5D-4056-AC22-1E2FE2061901" Bitness="always64">
+          <CreateFolder>
+            <PermissionEx Id="RelayDirectoryAcl"
+              Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x001200A9;;;$(var.OwnerSid))" />
+          </CreateFolder>
+          <File Id="SensorsExe" Name="ChromaSensors.exe" Source="$(var.Dist)\ChromaSensors.exe" KeyPath="yes">
+            <PermissionEx Id="RelayFileAcl"
+              Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x001200A9;;;$(var.OwnerSid))" />
+          </File>
+          <ServiceInstall Id="SensorsService" Name="RustCoreChromaSensors"
+                          DisplayName="RustCore Chroma - Lecture des sondes CPU"
+                          Description="Lit la température CPU et les vitesses de la carte mère à la demande de Chroma. Ne modifie aucune courbe de ventilation."
+                          Type="ownProcess" Start="demand" ErrorControl="normal"
+                          Interactive="no" Vital="yes">
+            <!-- LocalSystem par défaut. Le client peut consulter
+                 le service, le démarrer et demander une nouvelle mesure. -->
+            <PermissionEx Id="RelayServiceAcl"
+              Sddl="D:P(A;;0x000F01FF;;;SY)(A;;0x000F01FF;;;BA)(A;;0x00000115;;;$(var.OwnerSid))" />
+            <ServiceConfig OnInstall="yes" OnReinstall="yes">
+              <RequiredPrivilege Name="SeChangeNotifyPrivilege" />
+            </ServiceConfig>
+          </ServiceInstall>
+          <ServiceControl Id="SensorsControl" Name="RustCoreChromaSensors"
+                          Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="SensorsAccess" Title="Lecture des sondes CPU" Level="1">
+      <ComponentRef Id="SensorsReader" />
+    </Feature>
+  </Package>
+</Wix>

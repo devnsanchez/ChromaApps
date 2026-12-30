@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 mod link;
 pub(super) use link::{command, monitor, refresh};
 pub use link::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown};
+pub(crate) use link::{launch_lease, session_elevated};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

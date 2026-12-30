@@ -9,7 +9,9 @@ mod control;
 mod firmware;
 mod gpu;
 mod kraken;
+pub(crate) mod sensors;
 pub use control::{connected, controlling, diagnose, diagnostic_helper, helper, shutdown};
+pub(crate) use control::{launch_lease, session_elevated};
 pub(crate) fn monitor(sample: &mut Value) {
     control::monitor(sample);
 }
@@ -481,6 +483,18 @@ const BOARD_KEYS: &[&str] = &[
     "aio_rpm",
 ];
 fn merge_board(out: &mut Value, data: &Value) {
+    for k in [
+        "board_access_required",
+        "board_diagnostic",
+        "board_auto_available",
+        "board_auto_error",
+    ] {
+        if !data[k].is_null() {
+            out[k] = data[k].clone();
+        } else if let Some(fields) = out.as_object_mut() {
+            fields.remove(k);
+        }
+    }
     for k in ["board_provider", "cpu_sensor"] {
         if data[k].is_string() {
             out[k] = data[k].clone();
@@ -496,8 +510,10 @@ fn merge_board(out: &mut Value, data: &Value) {
             out[k] = Value::Null;
             out["reasons"][k] = if data["reasons"][k].is_string() {
                 data["reasons"][k].clone()
+            } else if data["board_access_required"] == true {
+                json!("Windows demande ton autorisation pour lire les sondes de la carte mère.")
             } else if k == "cpu_temp" {
-                json!("Température CPU absente. Autorise l’accès avancé dans Refroidissement.")
+                json!("Température CPU indisponible.")
             } else {
                 json!("Aucun retour de vitesse ASUS sur cette prise.")
             };
@@ -509,38 +525,108 @@ pub(crate) fn board_sample(out: &mut Value) {
         merge_board(out, &json!({}));
         return;
     }
+    if firmware::supported() && !firmware::elevated() {
+        return passive_sample(
+            out,
+            sensors::read(),
+            crate::lease::setup::sensors_bundled(),
+            |out| read_board(out, control::Provider::detect()),
+        );
+    }
     read_board(out, control::Provider::detect());
 }
-fn read_board(out: &mut Value, provider: control::Provider) {
-    if firmware::supported() {
-        match firmware::sample() {
-            Ok(data) => return merge_board(out, &data),
-            Err(error) if provider == control::Provider::Direct => {
-                merge_board(out, &json!({"reasons":{"cpu_temp":format!("{error:#}")}}));
+
+// Only the dashboard and the read-only CLI consume service data. The motor
+// controller keeps its own independent, synchronous safety measurements.
+fn passive_sample(
+    out: &mut Value,
+    result: Result<Option<Value>>,
+    bundled: bool,
+    fallback: impl FnOnce(&mut Value),
+) {
+    match result {
+        Ok(Some(data)) => {
+            merge_board(out, &data);
+            out["board_automatic"] = json!(true);
+        }
+        status => {
+            fallback(out);
+            if out["board_access_required"] != true {
                 return;
             }
-            Err(_) => {}
+            if let Err(e) = status {
+                out["board_auto_error"] = json!(e.to_string());
+            } else if bundled {
+                out["board_auto_available"] = json!(true);
+                out["reasons"]["cpu_temp"] = json!(
+                    "Dans Suivi, choisis « Activer la lecture automatique » pour autoriser les sondes une seule fois."
+                );
+            }
         }
     }
-    // On systems which require approval, do not ask DCOM repeatedly every
-    // three seconds. The helper uses its own token after explicit consent.
-    static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let mut data = if let Some(message) = DENIED.get() {
-        json!({"reasons":{"cpu_temp":message}})
+}
+
+pub(crate) fn automatic_supported() -> bool {
+    firmware::supported()
+}
+
+/// Check the installed reader without starting it or requesting elevation.
+pub fn automatic_ready() -> bool {
+    automatic_supported() && sensors::installed().unwrap_or(false)
+}
+
+/// Fixed read-only entry point for the Windows service.
+pub fn sensor_service_sample() -> Result<Value> {
+    firmware::sample()
+}
+fn read_board(out: &mut Value, provider: control::Provider) {
+    let data = board_readings(
+        provider,
+        firmware::supported(),
+        firmware::elevated(),
+        firmware::sample,
+        asus::sample_with_retry,
+    );
+    merge_board(out, &data);
+}
+
+fn board_readings(
+    provider: control::Provider,
+    supported: bool,
+    elevated: bool,
+    direct: impl FnOnce() -> Result<Value>,
+    service: impl FnOnce() -> Result<Value>,
+) -> Value {
+    let mut direct_error = None;
+    if supported && elevated {
+        match direct() {
+            Ok(data) => return data,
+            Err(error) => direct_error = Some(error),
+        }
+    }
+    // Keep the ASUS fallback when it works with the current token. Never
+    // start a stopped service, request elevation or change control providers
+    // on a sampling tick.
+    let mut data = if provider == control::Provider::Direct {
+        json!({})
     } else {
-        asus::sample().unwrap_or_else(|e| {
-            let message = e.to_string();
-            if e.is::<asus::AccessDenied>() {
-                let _ = DENIED.set(message.clone());
-            }
-            json!({"reasons":{"cpu_temp":message}})
-        })
+        service().unwrap_or_else(|e| json!({"reasons":{"cpu_temp":e.to_string()}}))
     };
     if data["cpu_temp"].is_number() {
         data["board_provider"] = json!("asus");
         data["cpu_sensor"] = json!("ASUS");
+    } else if supported && !elevated {
+        data["board_access_required"] = json!(true);
+        if data["reasons"]["cpu_temp"].is_string() {
+            data["board_diagnostic"] = data["reasons"]["cpu_temp"].take();
+        }
+        data["reasons"]["cpu_temp"] = json!(
+            "Windows demande ton autorisation pour lire la température CPU. Dans Suivi, choisis « Autoriser la lecture »."
+        );
+    } else if let Some(error) = direct_error {
+        data["reasons"]["cpu_temp"] = json!(format!("{error:#}"));
     }
-    merge_board(out, &data);
+    data
 }
 pub fn is_command(action: &str) -> bool {
     matches!(
@@ -626,6 +712,140 @@ pub fn run(req: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_launches_use_the_installed_reader_without_requesting_session_rights() {
+        for temp in [42.25, 45.5] {
+            let mut out = json!({"cpu_temp":null,"reasons":{}});
+            let current = json!({"board_provider":"acpi","cpu_sensor":"TSI0","cpu_temp":temp,"cha1_rpm":2200});
+            passive_sample(&mut out, Ok(Some(current)), true, |_| {
+                panic!("Unexpected fallback")
+            });
+            assert_eq!(out["cpu_temp"], temp);
+            assert_eq!(out["board_automatic"], true);
+            assert!(out.get("board_access_required").is_none());
+            assert!(out.get("board_auto_available").is_none());
+            assert!(out.get("cooling_control").is_none());
+        }
+    }
+
+    #[test]
+    fn setup_is_only_offered_for_a_missing_service_without_a_working_fallback() {
+        for bundled in [true, false] {
+            for existing in [true, false] {
+                for works in [true, false] {
+                    let mut out = json!({});
+                    let state = if existing {
+                        Err(anyhow::anyhow!("timeout"))
+                    } else {
+                        Ok(None)
+                    };
+                    passive_sample(&mut out, state, bundled, |out| {
+                        if works {
+                            merge_board(out, &json!({"cpu_temp":43}));
+                        } else {
+                            merge_board(out, &json!({"board_access_required":true}));
+                        }
+                    });
+                    assert_eq!(
+                        out["board_auto_available"] == true,
+                        bundled && !existing && !works
+                    );
+                    assert_eq!(out["board_auto_error"].is_string(), existing && !works);
+                    assert_eq!(out["cpu_temp"].is_number(), works);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn denied_board_access_is_replaced_by_the_authorised_worker_sample() {
+        let denied = board_readings(
+            control::Provider::Service,
+            true,
+            false,
+            || panic!("No privileged calls from a passive tick"),
+            || bail!("asComSvc (0x80070005)"),
+        );
+        let mut out = json!({"gpu_temp":36, "reasons":{"liquid_temp":"USB"}});
+        merge_board(&mut out, &denied);
+        assert_eq!(out["board_access_required"], true);
+        assert_eq!(out["board_diagnostic"], "asComSvc (0x80070005)");
+        assert!(out["cpu_temp"].is_null());
+        assert!(
+            out["reasons"]["cpu_temp"]
+                .as_str()
+                .unwrap()
+                .contains("Suivi")
+        );
+        assert!(
+            out["reasons"]["cha1_rpm"]
+                .as_str()
+                .unwrap()
+                .contains("autorisation")
+        );
+
+        let live = board_readings(
+            control::Provider::Service,
+            true,
+            true,
+            || {
+                Ok(
+                    json!({"board_provider":"acpi","cpu_sensor":"TSI0","cpu_temp":46.625,"cha1_rpm":2150,"cpu_rpm":0}),
+                )
+            },
+            || panic!("Direct reading succeeded"),
+        );
+        merge_board(&mut out, &live);
+        assert!(out.get("board_access_required").is_none());
+        assert!(out.get("board_diagnostic").is_none());
+        assert!(out["reasons"].get("cpu_temp").is_none());
+        assert_eq!(out["cpu_temp"], 46.625);
+        assert_eq!(out["cpu_sensor"], "TSI0");
+        assert_eq!(out["cha1_rpm"], 2150);
+        assert_eq!(out["cpu_rpm"], 0);
+        assert_eq!(out["gpu_temp"], 36);
+        assert_eq!(out["reasons"]["liquid_temp"], "USB");
+    }
+
+    #[test]
+    fn elevated_access_is_offered_only_when_the_board_can_benefit() {
+        for elevated in [false, true] {
+            let service = board_readings(
+                control::Provider::Service,
+                true,
+                elevated,
+                || bail!("ACPI inaccessible"),
+                || Ok(json!({"cpu_temp":47})),
+            );
+            assert_eq!(service["cpu_temp"], 47);
+            assert_eq!(service["board_provider"], "asus");
+            assert!(service.get("board_access_required").is_none());
+
+            let direct = board_readings(
+                control::Provider::Direct,
+                true,
+                elevated,
+                || bail!("Puce incompatible"),
+                || panic!("Stopped service"),
+            );
+            if elevated {
+                assert!(direct.get("board_access_required").is_none());
+                assert_eq!(direct["reasons"]["cpu_temp"], "Puce incompatible");
+            } else {
+                assert_eq!(direct["board_access_required"], true);
+            }
+        }
+        let unsupported = board_readings(
+            control::Provider::Service,
+            false,
+            false,
+            || panic!("Unsupported board"),
+            || bail!("Carte inconnue"),
+        );
+        assert!(unsupported.get("board_access_required").is_none());
+        assert_eq!(unsupported["reasons"]["cpu_temp"], "Carte inconnue");
+    }
 
     fn profile(c: Channel) -> Profile {
         Profile::preset(c, c.default_source(), "balanced").unwrap()

@@ -1,0 +1,17 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="RustCore Chroma" Manufacturer="RustCore" Version="$(var.Version)"
+          UpgradeCode="555EE472-8024-4850-B5C8-D413F04469BF"
+          IconSourceFile="$(var.Root)\assets\Chroma.ico" Compressed="yes">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
+          LicenseUrl="" SuppressOptionsUI="yes" LogoFile="$(var.Logo)"
+          LocalizationFile="$(var.Root)\scripts\ChromaBundle.wxl" />
+    </BootstrapperApplication>
+    <Chain>
+      <!-- Demander l'autorisation machine avant de remplacer la version utilisateur. -->
+      <MsiPackage Id="Sensors" SourceFile="$(var.Sensors)" Visible="no" Vital="yes" />
+      <MsiPackage Id="Chroma" SourceFile="$(var.App)" Visible="no" Vital="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

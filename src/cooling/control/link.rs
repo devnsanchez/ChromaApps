@@ -7,7 +7,7 @@ use crate::{
     lease,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -17,7 +17,11 @@ use std::{
         process::CommandExt,
     },
     process::{Command, Stdio},
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -30,6 +34,41 @@ use windows_sys::Win32::{
 const MODE: &str = "--chroma-cooling-session";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX: u64 = 32_768;
+
+// Neither the engine nor the desktop JSON dispatcher can construct a launch.
+// The worker gets the parent identity from the authenticated pipe, never here.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+enum Message {
+    Thermal(Request),
+    Launch { cam: bool, events: [usize; 5] },
+}
+
+#[derive(Serialize, Deserialize)]
+enum Reply<T> {
+    Ready { elevated: bool },
+    Thermal(Value),
+    Launched(Result<T, String>),
+}
+
+type Launch = fn(&OwnedHandle, bool, [usize; 5]) -> Result<usize>;
+
+// Adopt the duplicated process handle in the private reader thread. If the
+// caller timed out, dropping the queued reply still closes its local handle.
+struct ChildHandle(OwnedHandle);
+impl<'de> Deserialize<'de> for ChildHandle {
+    fn deserialize<D: serde::Deserializer<'de>>(data: D) -> Result<Self, D::Error> {
+        let id = usize::deserialize(data)?;
+        let raw = id as windows_sys::Win32::Foundation::HANDLE;
+        // SAFETY: the kernel validates the handle before returning a PID.
+        if (id as isize) <= 0 || unsafe { GetProcessId(raw) } == 0 {
+            return Err(serde::de::Error::custom("Processus de session invalide."));
+        }
+        lease::owned(raw)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
 
 fn reader<T: DeserializeOwned + Send + 'static>(
     input: impl Read + Send + 'static,
@@ -74,7 +113,11 @@ fn channel(parent: &OwnedHandle, id: usize, access: u32) -> Result<File> {
     );
     Ok(File::from(h))
 }
-fn serve(args: &[String], mut handle: impl FnMut(Request) -> Value) -> Result<()> {
+fn serve(
+    args: &[String],
+    launch: Option<Launch>,
+    mut handle: impl FnMut(Request) -> Value,
+) -> Result<()> {
     ensure!(args.len() == 3, "Session invalide.");
     let pid = args[0].parse()?;
     // SAFETY: only minimal process information and duplication rights.
@@ -92,14 +135,25 @@ fn serve(args: &[String], mut handle: impl FnMut(Request) -> Value) -> Result<()
     );
     let input = channel(&parent, args[1].parse()?, FILE_GENERIC_READ)?;
     let mut output = channel(&parent, args[2].parse()?, FILE_GENERIC_WRITE)?;
-    let rx = reader::<Request>(input);
-    send(&mut output, &json!({"ready":true}))?;
+    let rx = reader::<Message>(input);
+    // SAFETY: this queries the effective token of the worker itself.
+    let elevated = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0;
+    let launch = launch.filter(|_| elevated);
+    send(&mut output, &Reply::<usize>::Ready { elevated })?;
     while let Ok(command) = rx.recv_timeout(TIMEOUT) {
-        let stop = matches!(command, Request::Stop);
+        let stop = matches!(command, Message::Thermal(Request::Stop));
         if unsafe { WaitForSingleObject(parent.as_raw_handle(), 0) } != WAIT_TIMEOUT {
             break;
         }
-        let result = handle(command);
+        let result = match command {
+            Message::Thermal(req) => Reply::Thermal(handle(req)),
+            Message::Launch { cam, events } => Reply::Launched(
+                launch
+                    .context("Session élevée requise.")
+                    .and_then(|start| start(&parent, cam, events))
+                    .map_err(|e| format!("{e:#}")),
+            ),
+        };
         send(&mut output, &result)?;
         if stop {
             break;
@@ -116,7 +170,8 @@ pub fn helper() -> Option<i32> {
         return Some(1);
     }
     let mut engine = Engine::default();
-    let result = serve(&args.collect::<Vec<_>>(), |r| engine.handle(r));
+    let launch = Some(lease::launch_for_session as Launch);
+    let result = serve(&args.collect::<Vec<_>>(), launch, |r| engine.handle(r));
     Some(if engine.stop_all().is_ok() && result.is_ok() {
         0
     } else {
@@ -132,7 +187,7 @@ pub fn diagnostic_helper() -> Option<i32> {
         return None;
     }
     let mut used = false;
-    let result = serve(&args.collect::<Vec<_>>(), |r| {
+    let result = serve(&args.collect::<Vec<_>>(), None, |r| {
         if !cfg!(test) && matches!(r, Request::Check) && !used {
             used = true;
             match super::super::firmware::diagnose() {
@@ -156,16 +211,21 @@ pub fn diagnose(req: &Value) -> Result<Value> {
         "Carte mère non prise en charge."
     );
     let mut link = Link::open(true)?;
-    send(&mut link.input, &Request::Check)?;
-    link.replies
+    send(&mut link.input, &Message::Thermal(Request::Check))?;
+    match link
+        .replies
         .recv_timeout(Duration::from_secs(30))
-        .context("Le diagnostic thermique ne répond plus.")
+        .context("Le diagnostic thermique ne répond plus.")?
+    {
+        Reply::Thermal(result) => Ok(result),
+        _ => bail!("Réponse de diagnostic inattendue."),
+    }
 }
 
 struct Link {
     _child: OwnedHandle,
     input: io::PipeWriter,
-    replies: mpsc::Receiver<Value>,
+    replies: mpsc::Receiver<Reply<ChildHandle>>,
     elevated: bool,
     check: Value,
 }
@@ -203,13 +263,16 @@ impl Link {
         );
         let exe = std::env::current_exe()?;
         let child = spawn(&exe, &args)?;
-        let replies = reader::<Value>(out);
+        let replies = reader::<Reply<ChildHandle>>(out);
         let ready = replies
             .recv_timeout(TIMEOUT)
             .context("Le processus de surveillance thermique ne répond pas.")?;
+        let Reply::Ready { elevated: granted } = ready else {
+            bail!("Processus de surveillance non reconnu.");
+        };
         ensure!(
-            ready["ready"] == true,
-            "Processus de surveillance non reconnu."
+            !elevated || granted,
+            "Accès Windows non accordé au moteur Chroma."
         );
         // The helper now owns its copies. The parent must never retain an
         // extra writer which could mask a disconnect.
@@ -222,12 +285,16 @@ impl Link {
             check: Value::Null,
         })
     }
-    fn exchange(&mut self, req: Request) -> Result<Value> {
+    fn transact(&mut self, req: Message) -> Result<Reply<ChildHandle>> {
         send(&mut self.input, &req)?;
-        let mut v = self
-            .replies
+        self.replies
             .recv_timeout(TIMEOUT)
-            .context("Le suivi thermique ne répond plus.")?;
+            .context("Le suivi thermique ne répond plus.")
+    }
+    fn exchange(&mut self, req: Request) -> Result<Value> {
+        let Reply::Thermal(mut v) = self.transact(Message::Thermal(req))? else {
+            bail!("Réponse thermique inattendue.");
+        };
         if v["check"].is_object() {
             let mut next = v["check"].take();
             if v["active"]
@@ -255,6 +322,22 @@ static HUB: Mutex<Hub> = Mutex::new(Hub {
     link: None,
     last: Value::Null,
 });
+// Access detection also runs while RGB locks are held. Never take the
+// thermal lock for a status query or allow a stale hint to start a worker.
+static SESSION_ELEVATED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn session_elevated() -> bool {
+    SESSION_ELEVATED.load(Ordering::Acquire)
+}
+
+pub(crate) fn launch_lease(cam: bool, events: [usize; 5]) -> Result<OwnedHandle> {
+    // A thermal tick may need the Kraken lock already held by this caller.
+    // Only the child creation crosses this pipe. The existing event handshake
+    // and all service waits happen after we release HUB.
+    HUB.try_lock()
+        .map_err(|_| anyhow::anyhow!("Lecture thermique en cours. Réessaie dans un instant."))?
+        .launch_lease(cam, events)
+}
 
 fn parse(req: &Value) -> Result<Request> {
     ensure!(
@@ -291,6 +374,30 @@ fn parse(req: &Value) -> Result<Request> {
     })
 }
 impl Hub {
+    fn disconnected(&mut self, e: anyhow::Error) -> anyhow::Error {
+        self.link = None;
+        SESSION_ELEVATED.store(false, Ordering::Release);
+        let warning = format!("{e:#} Connexion fermée. Vérifie la reprise de la ventilation.");
+        self.last = json!({"connected":false,"active":[],"warnings":[warning]});
+        anyhow::anyhow!("{warning}")
+    }
+
+    fn launch_lease(&mut self, cam: bool, events: [usize; 5]) -> Result<OwnedHandle> {
+        let link = self
+            .link
+            .as_mut()
+            .filter(|link| link.elevated)
+            .context("Session élevée requise.")?;
+        // A failed launch is not a thermal failure. Keep the last sample,
+        // channel ownership and warnings exactly as the engine supplied them.
+        match link.transact(Message::Launch { cam, events }) {
+            Ok(Reply::Launched(Ok(child))) => Ok(child.0),
+            Ok(Reply::Launched(Err(reason))) => bail!("{reason}"),
+            Ok(_) => Err(self.disconnected(anyhow::anyhow!("Réponse de session inattendue."))),
+            Err(e) => Err(self.disconnected(e)),
+        }
+    }
+
     fn controlling(&self) -> bool {
         self.last["active"]
             .as_array()
@@ -319,19 +426,17 @@ impl Hub {
                     info["elevated"] = json!(false);
                     info["check"] = Value::Null;
                 }
+                SESSION_ELEVATED.store(
+                    self.link.as_ref().is_some_and(|link| link.elevated),
+                    Ordering::Release,
+                );
                 self.last = info.clone();
                 if let Some(message) = info["error"].as_str() {
                     bail!("{message}");
                 }
                 Ok(info)
             }
-            Err(e) => {
-                self.link = None;
-                let warning =
-                    format!("{e:#} Connexion fermée. Vérifie la reprise de la ventilation.");
-                self.last = json!({"connected":false,"active":[],"warnings":[warning]});
-                bail!("{warning}")
-            }
+            Err(e) => Err(self.disconnected(e)),
         }
     }
 }
@@ -341,11 +446,16 @@ pub(in crate::cooling) fn command(req: &Value) -> Result<Value> {
         .lock()
         .map_err(|_| anyhow::anyhow!("Suivi thermique indisponible."))?;
     if matches!(request, Request::Check) {
-        if hub.link.is_some() {
+        if let Some(link) = &hub.link {
             ensure!(
-                hub.last["active"].as_array().is_none_or(Vec::is_empty),
+                !hub.controlling(),
                 "Rends les canaux actifs avant de changer de droits."
             );
+            // A second confirmation may arrive before the first elevated
+            // sample reaches the graph. Reuse the idle worker in that case.
+            if link.elevated {
+                return hub.exchange(Request::Check);
+            }
             hub.exchange(Request::Stop)?;
         }
         return hub.prepare(|| Link::open(true));
@@ -421,6 +531,72 @@ mod tests {
         assert!(hub.controlling());
     }
     #[test]
+    fn lease_messages_cannot_supply_a_path_pid_or_thermal_handle() {
+        let valid = json!({"Launch":{"cam":false,"events":[4,8,12,16,20]}});
+        assert!(serde_json::from_value::<Message>(valid.clone()).is_ok());
+        for field in ["pid", "exe", "service", "args"] {
+            let mut invalid = valid.clone();
+            invalid["Launch"][field] = json!("anything");
+            assert!(serde_json::from_value::<Message>(invalid).is_err());
+        }
+        assert!(parse(&json!({"action":"cooling.launch","confirm":true})).is_err());
+        assert!(parse(&json!({"action":"cooling.connect","confirm":true,"events":[]})).is_err());
+        let nested = json!({"Launched":{"Ok":1234}});
+        let msg = json!({"Thermal":nested});
+        assert!(matches!(
+            serde_json::from_value::<Reply<ChildHandle>>(msg),
+            Ok(Reply::Thermal(v)) if v == nested
+        ));
+        assert!(
+            serde_json::from_value::<Reply<ChildHandle>>(json!({"Launched":{"Ok":0}})).is_err()
+        );
+    }
+
+    #[test]
+    fn launch_requires_both_elevated_link_and_worker_permission() {
+        let mut hub = Hub::default();
+        let events = [4, 8, 12, 16, 20];
+        assert!(hub.launch_lease(false, events).is_err());
+        let before = json!({"active":[{"channel":"gpu"}],"warnings":["test"]});
+        hub.last = before.clone();
+        hub.link = Some(fake_link());
+        assert!(hub.launch_lease(false, events).is_err());
+        hub.link.as_mut().unwrap().elevated = true;
+        // The fake worker has no launch function, like the diagnostic worker.
+        for cam in [true, false] {
+            assert!(hub.launch_lease(cam, events).is_err());
+            assert_eq!(hub.last, before);
+            assert!(hub.controlling());
+        }
+        let mut link = hub.link.take().unwrap();
+        assert_eq!(link.exchange(Request::Tick).unwrap()["simulated"], true);
+        assert_eq!(link.exchange(Request::Stop).unwrap()["released"], true);
+    }
+
+    #[test]
+    fn lease_result_can_only_observe_the_simulated_worker() {
+        let mut link = fake_link();
+        let parent =
+            lease::owned(unsafe { OpenProcess(PROCESS_DUP_HANDLE, 0, std::process::id()) })
+                .unwrap();
+        let id = lease::share_lease_status(&parent, &link._child).unwrap();
+        let packet = serde_json::to_value(Reply::Launched(Ok(id))).unwrap();
+        let Reply::Launched(Ok(child)) =
+            serde_json::from_value::<Reply<ChildHandle>>(packet).unwrap()
+        else {
+            panic!("Réponse de lancement attendue.");
+        };
+        assert_eq!(unsafe { GetProcessId(child.0.as_raw_handle()) }, unsafe {
+            GetProcessId(link._child.as_raw_handle())
+        });
+        assert_eq!(link.exchange(Request::Stop).unwrap()["released"], true);
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.0.as_raw_handle(), 3000) },
+            0
+        );
+    }
+
+    #[test]
     fn fake_worker_process() {
         let Ok(line) = std::env::var("CHROMA_TEST_PRIVATE_PIPES") else {
             return;
@@ -430,30 +606,33 @@ mod tests {
             .skip(1)
             .map(String::from)
             .collect::<Vec<_>>();
-        serve(&args, |req| match req {
+        serve(&args, None, |req| match req {
             Request::Tick => json!({"simulated":true}),
             Request::Stop => json!({"released":true}),
             _ => panic!("Aucune action réelle autorisée en test."),
         })
         .unwrap();
     }
+    fn fake_link() -> Link {
+        Link::start(false, |exe, args| {
+            Ok(Command::new(exe)
+                .args([
+                    "--exact",
+                    "cooling::control::link::tests::fake_worker_process",
+                ])
+                .env("CHROMA_TEST_PRIVATE_PIPES", args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()?
+                .into())
+        })
+        .unwrap()
+    }
     #[test]
     fn private_worker_exits_on_release_or_broken_pipe() {
         for graceful in [true, false] {
-            let mut link = Link::start(false, |exe, args| {
-                Ok(Command::new(exe)
-                    .args([
-                        "--exact",
-                        "cooling::control::link::tests::fake_worker_process",
-                    ])
-                    .env("CHROMA_TEST_PRIVATE_PIPES", args)
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .spawn()?
-                    .into())
-            })
-            .unwrap();
+            let mut link = fake_link();
             assert_eq!(link.exchange(Request::Tick).unwrap()["simulated"], true);
             if graceful {
                 assert_eq!(link.exchange(Request::Stop).unwrap()["released"], true);

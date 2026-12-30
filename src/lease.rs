@@ -2,6 +2,7 @@
 //! No access to Kraken hardware or thermal controls. No service installation,
 //! shell interpreter, service-name parameter, or change of startup policy.
 mod broker;
+pub(crate) use broker::config_string;
 pub mod setup;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -54,16 +55,25 @@ const CONTROL_RIGHTS: u32 = SERVICE_START | SERVICE_STOP | SERVICE_QUERY_CONFIG;
 enum Access {
     Relay,
     Direct,
+    Session,
     Windows,
 }
 
 impl Access {
     fn detect(target: Target) -> Result<Self> {
-        Self::choose(
+        let access = Self::choose(
             target,
             || Ok(broker::open()?.is_some()),
             || Service::open(target, CONTROL_RIGHTS).is_ok(),
-        )
+        )?;
+        Ok(access.with_session(crate::cooling::session_elevated()))
+    }
+
+    fn with_session(self, elevated: bool) -> Self {
+        match (self, elevated) {
+            (Self::Windows, true) => Self::Session,
+            _ => self,
+        }
     }
 
     fn choose(
@@ -90,6 +100,7 @@ impl Access {
             result["access"] = json!(match self {
                 Self::Relay => "relay",
                 Self::Direct => "direct",
+                Self::Session => "session",
                 Self::Windows => "windows",
             });
         }
@@ -577,8 +588,7 @@ impl Session {
         result
     }
     pub(crate) fn elevated(exe: &std::path::Path, arguments: &str) -> Result<OwnedHandle> {
-        // The cooling worker and an installation without the optional relay
-        // may both need consent on startup. Never overlap Windows prompts.
+        // Only the session worker (or an explicit CLI diagnostic) needs UAC.
         static PROMPT: Mutex<()> = Mutex::new(());
         let _prompt = PROMPT.lock().unwrap_or_else(|e| e.into_inner());
         let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
@@ -647,34 +657,18 @@ impl Session {
         if self.access == Access::Relay {
             return self.launch_relay();
         }
-        let exe = env::current_exe()?;
-        let mut arguments = format!(
-            "{} {} {} {} {} {}",
-            self.target.mode(),
-            std::process::id(),
-            self.hello.as_raw_handle() as usize,
-            self.consent.as_raw_handle() as usize,
-            self.stop.as_raw_handle() as usize,
-            self.ready.as_raw_handle() as usize
-        );
         let last = self
             .heartbeat
             .as_ref()
             .or(self.keep.as_ref())
             .context("Signal de session absent.")?;
-        arguments.push_str(&format!(" {}", last.as_raw_handle() as usize));
-        let child = if self.target == Target::Asus && self.access != Access::Windows {
-            let helper = Command::new(&exe)
-                .args(arguments.split_ascii_whitespace())
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .context("Lancement de l’assistant Chroma impossible.")?;
-            OwnedHandle::from(helper)
-        } else {
-            Self::elevated(&exe, &arguments)?
+        let events = [&self.hello, &self.consent, &self.stop, &self.ready, last]
+            .map(|event| event.as_raw_handle() as usize);
+        let child = match self.access {
+            Access::Direct => spawn_lease(self.target, std::process::id(), events)?,
+            Access::Session => crate::cooling::launch_lease(self.target == Target::Cam, events)?,
+            Access::Windows => bail!("Accès Windows terminé. Rouvre Chroma pour le rétablir."),
+            Access::Relay => unreachable!("Relais déjà traité"),
         };
         self.child
             .set(child)
@@ -701,6 +695,54 @@ impl Session {
         );
     }
 }
+fn spawn_lease(target: Target, pid: u32, events: [usize; 5]) -> Result<OwnedHandle> {
+    let child = Command::new(env::current_exe()?)
+        .arg(target.mode())
+        .arg(pid.to_string())
+        .args(events.map(|id| id.to_string()))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Lancement de l’assistant Chroma impossible.")?;
+    Ok(child.into())
+}
+
+/// Called only inside the thermal worker. The verified UI process remains the
+/// lease owner, including consent, the CAM heartbeat and restoration on exit.
+pub(crate) fn launch_for_session(
+    parent: &OwnedHandle,
+    cam: bool,
+    events: [usize; 5],
+) -> Result<usize> {
+    // SAFETY: the live owner handle was verified when opening the private pipes.
+    let pid = unsafe { GetProcessId(parent.as_raw_handle()) };
+    ensure!(pid != 0 && !cfg!(test), "Session Chroma indisponible.");
+    let target = if cam { Target::Cam } else { Target::Asus };
+    let child = spawn_lease(target, pid, events)?;
+    share_lease_status(parent, &child)
+}
+
+pub(crate) fn share_lease_status(parent: &OwnedHandle, child: &OwnedHandle) -> Result<usize> {
+    let mut remote = null_mut();
+    // SAFETY: this copy belongs to the UI and only allows waiting and reading
+    // the exit status. It cannot change, terminate or duplicate the assistant.
+    let ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            child.as_raw_handle(),
+            parent.as_raw_handle(),
+            &mut remote,
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            0,
+        )
+    };
+    ensure!(ok != 0, "Connexion à l’assistant Chroma impossible.");
+    Ok(remote as usize)
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = signal(&self.stop);
@@ -905,7 +947,7 @@ pub fn run(req: &Value) -> Result<Value> {
             };
             if !access.start_allowed(silent) {
                 return Ok(access.annotate(target, reply(false, false, "approvalRequired",
-                    "L’accès automatique à la tour est indisponible. Utilise Renvoyer pour demander l’accord Windows.")));
+                    "Accès à la tour indisponible. Rouvre Chroma pour rétablir les droits Windows.")));
             }
             let result = if target == Target::Asus {
                 prepare_board(access)
@@ -1383,6 +1425,20 @@ pub fn helper() -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_session_only_replaces_the_windows_prompt() {
+        for existing in [Access::Relay, Access::Direct] {
+            assert_eq!(existing.with_session(true), existing);
+        }
+        assert_eq!(Access::Windows.with_session(false), Access::Windows);
+        let access = Access::Windows.with_session(true);
+        assert_eq!(access, Access::Session);
+        assert!(access.start_allowed(true));
+        assert_eq!(
+            access.annotate(Target::Asus, json!({}))["access"],
+            "session"
+        );
+    }
     #[test]
     fn access_is_automatic_only_for_asus_and_never_elevates_on_relay_errors() {
         let absent = || Ok(false);

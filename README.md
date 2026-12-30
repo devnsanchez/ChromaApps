@@ -15,9 +15,9 @@ RustCore Chroma permet de **régler l’éclairage du PC et de suivre son refroi
 
 </details>
 
-Dans **Mon installation**, sélectionne une zone sur le dessin ou dans la liste sous l’aperçu. Vérifie la couleur avant d’autoriser l’envoi aux LED. Pour découvrir le refroidissement, commence avec le simulateur.
+Sur une carte mère compatible, ouvre **Suivi** pour lire la température CPU. Pour agir sur les appareils, choisis **LED et refroidissement** puis sélectionne une zone dans **Mon installation**. Pour découvrir le refroidissement, commence avec le simulateur.
 
-> **[Version stable 1.0.0 pour Windows x64](https://github.com/devnsanchez/RustCore-Chroma/releases/tag/windows-3b91e319171230ee85fa0b86dab07e6c411822a3)** · Installateur non signé. Dans RustApps 1.2.15, choisis **Installer** ou **Mettre à jour**. Pour une installation manuelle, vérifie le SHA-256 indiqué sur la page de téléchargement. En cas d’alerte, arrête l’installation et garde les protections Windows actives.
+> **[Dernière version stable pour Windows x64](https://github.com/devnsanchez/RustCore-Chroma/releases/latest)** · Pour une installation manuelle, vérifie le SHA-256 indiqué sur la page de téléchargement. En cas d’alerte, arrête l’installation et garde les protections Windows actives.
 >
 > Les [essais sur Windows Server 2025 x64](https://github.com/devnsanchez/RustCore-Chroma/actions/runs/52739320367) ont validé l’installation neuve et la mise à niveau depuis la 0.3.20 avec données fictives. Utilisez le simulateur. La reprise après une déconnexion USB reste à tester sur banc. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
@@ -29,7 +29,9 @@ La nouvelle icône identifie Chroma dans la suite. L’aperçu enregistre la sc�
 
 ## Installation
 
-Installe le MSI Windows 11 x64 depuis RustApps 1.2.15 ou la [page de téléchargement](https://github.com/devnsanchez/RustCore-Chroma/releases/latest). Le programme et sa CLI utilisent le dossier personnel de Windows et WebView2. Ouvre **RustCore Chroma** depuis Démarrer. Le MSI ne contient aucun profil personnel. Les binaires locaux ne sont pas signés.
+À partir de la version 1.0.5, ouvre le fichier **-setup.exe** pour Windows 11 x64. Il contient Chroma, sa CLI et le lecteur de sondes. Windows demande les droits administrateur pour installer le service sur le PC. Chroma reste dans le dossier personnel du compte et utilise WebView2. Une mise à niveau conserve les réglages de l’ancien MSI. Le paquet 1.0.5 est non signé.
+
+Ouvre **RustCore Chroma** depuis Démarrer. Dans les applications installées de Windows, la même entrée permet de réparer ou de supprimer Chroma et le lecteur. Sur un PC partagé, désinstaller le lecteur affecte les autres comptes. Au besoin, relance l’installateur avec **Réparer** depuis le compte concerné.
 
 ## Identifier les outils disponibles
 
@@ -41,13 +43,17 @@ Les indications **Éclairage** et **Ventilation** décrivent les fonctions possi
 
 ## Suivre les mesures
 
+Sur la ROG STRIX B550-F GAMING compatible, **Suivi → Température CPU** affiche le premier relevé valide sans demander de nouveau les droits administrateur. La lecture ne commande aucun ventilateur. [Fonctionnement des sondes](docs/capteurs.md#lecture-automatique-de-la-température-cpu)
+
 La première ouverture de **Suivi** affiche une sonde qui répond, même sur un ordinateur dépourvu de sonde GPU. Sélectionne une autre mesure dans la liste ou depuis le bandeau. Chroma conserve ce choix pendant la session, y compris si la sonde cesse de répondre. Sur une fenêtre étroite, le tableau privilégie la mesure actuelle et le bouton d’alerte.
 
 La cloche permet de fixer un seuil haut ou bas. Après deux relevés distincts consécutifs hors seuil, le tableau signale la mesure et le panneau **Alertes** précise la valeur. Le même mécanisme signale une perte de mesure. Le réglage des alertes laisse les vitesses de ventilation et de pompe inchangées.
 
 ## Changer une couleur
 
-Chaque session commence en aperçu. Les profils et les sauvegardes ne peuvent pas activer les envois. Choisis **Activer les LED…** pour autoriser les prochains gestes. Pour revenir en aperçu, libère les sessions ASUS éventuelles, puis choisis **LED en direct**. Cette action arrête les prochains envois sans annuler les couleurs déjà transmises. Les réglages d’écran, les moteurs et la CLI gardent leurs propres confirmations.
+Quand le lecteur est disponible sur une carte compatible, Chroma ouvre le suivi et les aperçus sans demander les droits de commande. Choisis **LED et refroidissement** pour autoriser les commandes pendant la session. Si tu refuses, le suivi reste ouvert. Sans lecteur compatible, Chroma conserve la demande groupée au premier affichage de la fenêtre.
+
+Masquer puis rouvrir la fenêtre conserve l’autorisation. Quitter Chroma y met fin. Les profils et les sauvegardes ne peuvent pas accorder cet accès. L’ouverture n’envoie aucune couleur et n’applique aucune courbe. Les réglages d’écran, les commandes des moteurs et la CLI gardent leurs propres confirmations.
 
 Une fois les envois autorisés, dans **Mon installation** ou **Éclairage**, sélectionne une zone et déplace le curseur sur la roue. Les pastilles, le code HEX complet, les valeurs RVB ou TSV et la luminosité agissent immédiatement. **Tout synchroniser** sélectionne les zones disponibles. Les cadenas protègent les zones verrouillées. Le dos de l’écran reste exclu à chaque démarrage.
 
@@ -63,15 +69,13 @@ Sur la tour en Gen1, Chroma renvoie la dernière couleur au ruban 300 ms après 
 
 ### Accès à la tour pour la session
 
-Après **Activer les LED…**, sélectionne **Accès ASUS…** dans **Mon installation** pour autoriser séparément la suspension de LightingService. Elle concerne tous les appareils gérés par ce service. Par défaut, la première couleur nécessitant un accès exclusif déclenche la demande. **Préparer la tour dès mon accord ASUS** permet de vérifier la connexion dès l’accord. Aucun accès n’est accordé à l’ouverture, y compris si cette préférence était déjà enregistrée. **Rendre le contrôle à ASUS** révoque l’accord. La fermeture restitue le service par défaut, sauf si tu as explicitement demandé de garder les couleurs.
+L’autorisation d’ouverture permet à Chroma de suspendre temporairement LightingService. Cette suspension concerne tous les appareils gérés par ce service. Par défaut, elle intervient à la première couleur nécessitant un accès exclusif. Si tu as coché **Préparer la tour à l’ouverture**, Chroma vérifie la connexion USB dès l’ouverture et peut alors suspendre LightingService. La fermeture restitue le service par défaut, sauf si tu as explicitement demandé de garder les couleurs.
 
-Si ton compte a besoin du [relais ASUS](docs/materiel-rgb.md#relais-personnel-asus), clique sur **Installer l’accès ASUS**. Chroma prépare le composant sur le PC, sans téléchargement. Autorise son installation dans Windows. Chroma vérifie ensuite l’accès et reste ouvert avec les droits habituels de ton compte.
-
-**Plus tard** masque la proposition, comme l’annulation de la demande Windows. Le bouton reste dans **Paramètres → Contrôle ASUS**. Si Chroma démarre dans la zone de notification, la proposition attend l’ouverture de la fenêtre. Aucune installation ne démarre en arrière-plan.
+Chroma conserve la priorité au [relais ASUS](docs/materiel-rgb.md#relais-personnel-asus) déjà installé ou à l’accès direct. Au besoin, son assistant de session ouvre l’accès à la tour. L’interface conserve les droits habituels de ton compte. Aucun composant permanent n’est installé à l’ouverture.
 
 Si LightingService reprend la main en cours d’envoi, Chroma réessaie avec la dernière couleur choisie et réinitialise le ruban Gen1. Si la session expire au repos, Chroma attend le prochain changement de couleur. Ces reprises utilisent uniquement les droits déjà disponibles, sans nouvelle demande Windows. Si le relais reste indisponible, consulte **Détail des envois**.
 
-Sans relais ni droits directs, Windows demande une autorisation temporaire lors de cette préparation ou au premier geste si la préparation est désactivée. Après un refus, réessaie avec **Renvoyer**. Après **Rendre le contrôle à ASUS**, redonne ton accord dans **Accès ASUS…**.
+**Rendre le contrôle à ASUS** arrête les reprises automatiques. Utilise **Reprendre la tour** pour la réactiver pendant la même session, sans nouvelle demande Windows.
 
 ### Quitter en conservant les couleurs
 
@@ -87,7 +91,7 @@ La conservation vise les couleurs fixes sur les appareils alimentés. Une coupur
 
 ## Sondes et ventilation de la B550-F
 
-Dans **Refroidissement → Mesures du PC**, sélectionne **Autoriser l’accès avancé** pour ouvrir le moteur avec les droits Windows nécessaires. Sur la ROG STRIX B550-F GAMING équipée du Nuvoton D42B, il lit la température CPU et les six retours de vitesse via le firmware ACPI. **Refroidissement** et **Migration** indiquent séparément la source des mesures et le mode de commande des prises.
+Le moteur démarre avec les droits accordés à l’ouverture. Sur la ROG STRIX B550-F GAMING équipée du Nuvoton D42B, il lit la température CPU et les six retours de vitesse via le firmware ACPI. **Refroidissement** et **Migration** indiquent séparément la source des mesures et le mode de commande des prises.
 
 Tant que le service de ventilation ASUS fonctionne, Chroma lui laisse les commandes. Si ce service est absent ou arrêté, le moteur peut relever temporairement les points des courbes Smart Fan IV reconnues. Il conserve les protections et la vitesse minimale de la courbe existante. Les réglages de la carte mère ne sont pas écrits dans le BIOS. [Mesures](docs/capteurs.md) et [conditions de commande](docs/refroidissement.md#rog-strix-b550-f-gaming)
 
@@ -102,7 +106,7 @@ Avant toute désinstallation, exporte tes profils Chroma et conserve les profils
 
 ## Piloter le refroidissement
 
-Le simulateur est sélectionné à l’ouverture de la page, sauf si des canaux sont déjà actifs. L’application ne demande plus de droits Windows pour le moteur au démarrage.
+Le simulateur est sélectionné à l’ouverture de la page, sauf si des canaux sont déjà actifs. **Terminer la session** ferme l’assistant de contrôle. Si tu le relances manuellement, Windows peut redemander les droits.
 
 - Dans **Mesures du PC**, prépare le brouillon local. Modifier, importer ou copier des courbes ne change aucune consigne. Choisis **Appliquer au matériel…**, relis le récapitulatif puis confirme chaque envoi. Compare avec les vitesses mesurées. **Rendre le contrôle** libère le canal. **Terminer la session** libère tous les canaux logiciels.
 - Sur le **Kraken X2 6.2**, le récapitulatif présente ensemble les deux courbes sur liquide. Un canal sans profil utilise Équilibré. Les courbes d’origine ne sont pas relisibles. L’envoi peut être partiel en cas de coupure USB. Le secours à 100 % remplace les deux courbes.
@@ -126,7 +130,7 @@ Dans **Paramètres → RustCore Chroma**, choisis **Mettre à jour**. Chroma uti
 ## Première scène
 
 1. Dans **Mon installation**, clique sur un appareil ou sur son nom. Avec Ctrl + clic, sélectionne plusieurs zones. La touche de tabulation permet de parcourir les commandes. « Tout synchroniser » sélectionne toutes les zones. Le cadenas les protège des changements de couleur suivants.
-2. Autorise les envois avec **Activer les LED…**. Choisis une couleur ou saisis `#A900FF`. Les couleurs sont envoyées aux appareils pendant la modification. Pour une exception, sélectionne ensuite le clavier seul puis choisis le blanc.
+2. Choisis une couleur ou saisis `#A900FF`. Les couleurs sont envoyées aux appareils pendant la modification. Pour une exception, sélectionne ensuite le clavier seul puis choisis le blanc.
 3. Enregistre sous « Soirée ». Les profils se trouvent dans **Profils**. « Aperçu » prépare la scène localement. « Activer » et le sélecteur de profil en haut envoient la scène directement. Une animation est envoyée comme une couleur instantanée, sauf diffusion ASUS explicitement activée.
 4. Sur une zone libre dont tu connais la couleur fixe de retour, « Tester 10 s » envoie la couleur puis demande sa restauration. Une déconnexion peut empêcher le retour. Pour les trois appareils Razer, la dernière lecture doit aussi correspondre à la couleur donnée, en mode fixe à 100 %. Sur un contrôleur occupé, Chroma indique la raison sans fermer le gestionnaire.
 5. Le bouton d’extinction vise les LED des zones déverrouillées. Le bouton de rallumage restitue la scène de l’éditeur. Vérifie le résultat par zone. La courbe de la pompe et la luminosité de l’image ne changent pas.

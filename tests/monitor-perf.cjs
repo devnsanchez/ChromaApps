@@ -72,6 +72,188 @@ if (process.argv.includes("--bench")) {
   for (const interval of [3000, 250]) benchmark(interval);
 } else {
   const test = require("node:test");
+  test("automatic CPU reading opens first and respects the selected chart", () => {
+    const now = Date.now();
+    const { $, window, api, tick } = fixture([]);
+    try {
+      tick({ timestamp: now, cpu_temp: 50, gpu_temp: 35, board_automatic: true });
+      assert.equal($("#rcm-metric").value, "cpu_temp");
+      assert.equal($("#rcm-current").textContent, "50 °C");
+      assert.equal($("#rcm-auto").hidden, true);
+      window.drawMonitor($("main"), api, "gpu_temp");
+      tick({ timestamp: now + 3000, cpu_temp: 49, gpu_temp: 36, board_automatic: true });
+      assert.equal($("#rcm-current").textContent, "36 °C");
+    } finally { window.close(); }
+  });
+  function boardFixture(extra = {}) {
+    const now = Date.now();
+    const blocked = { timestamp: now - 3000, cpu_temp: null, board_access_required: true,
+      reasons: { cpu_temp: "Windows refuse l’accès à asComSvc (0x80070005)." }, ...extra };
+    const history = [blocked];
+    const f = fixture(history);
+    const approvals = [], calls = [];
+    f.api.dialog = (_title, _body, _ok, approve) => approvals.push(approve);
+    f.api.call = async (action, args) => {
+      calls.push([action, { ...args }]);
+      if (action === "sensors_setup.install") return { ok: true, installed: true, message: "Installé" };
+      return { connected: true, elevated: true, active: [], sample: { cpu_temp: 56 } };
+    };
+    f.window.drawMonitor(f.$("main"), f.api, "cpu_temp");
+    return { ...f, blocked, now, history, approvals, calls };
+  }
+  test("a failed service reading in preview offers no inaccessible session action", () => {
+    const { $, window, api, blocked, calls, tick, now } = boardFixture();
+    try {
+      api.sensorPreview = () => true;
+      tick({ ...blocked, timestamp: now, board_auto_error: "Indisponible" });
+      assert.equal($("#rcm-access").hidden, true);
+      assert.equal($("#rcm-auto").hidden, true);
+      assert.match($(".empty p").textContent, /LED et refroidissement/);
+      assert.deepEqual(calls, []);
+    } finally { window.close(); }
+  });
+  test("automatic sensing is opt-in and waits for telemetry after installation", async () => {
+    const { $, window, api, calls, approvals, history, notices, tick, now } = boardFixture({ board_auto_available: true });
+    try {
+      const auto = $("#rcm-auto"), once = $("#rcm-access");
+      assert.equal(auto.hidden, false);
+      assert(auto.classList.contains("primary"));
+      assert.equal(once.hidden, false);
+      assert(!once.classList.contains("primary"));
+      assert.equal(once.textContent.trim(), "Pour cette session");
+      assert.equal(approvals.length, 0);
+      api.dialog = (_title, body, ok, approve) => {
+        assert.match(body, /RustCore Chroma - Lecture des sondes CPU/);
+        assert.match(body, /20 secondes/);
+        assert.match(body, /Applications installées/);
+        assert.equal(ok, "Installer");
+        approvals.push(approve);
+      };
+      auto.onclick();
+      assert.deepEqual(calls, []);
+      const confirm = approvals.shift();
+      await Promise.all([confirm(), confirm()]);
+      assert.deepEqual(calls, [["sensors_setup.install", { confirm: true }]]);
+      assert.equal(auto.hidden, true);
+      assert.equal(once.hidden, true);
+      assert.equal(history.length, 1);
+      assert.equal($("#rcm-current").textContent, "—");
+      assert.match(notices[0], /prochain relevé/);
+      tick({ timestamp: now, cpu_temp: 50.5 });
+      assert.equal($("#rcm-current").textContent, "50,5 °C");
+      assert.equal(auto.hidden, true);
+      assert.equal(calls.length, 1);
+    } finally { window.close(); }
+  });
+  test("cancelled setup keeps both options and a retry does not start cooling control", async () => {
+    const { $, window, api, calls, approvals } = boardFixture({ board_auto_available: true });
+    try {
+      const auto = $("#rcm-auto"), installed = api.call;
+      auto.onclick();
+      approvals.pop(); // The user closed the confirmation.
+      assert.deepEqual(calls, []);
+      for (const result of [{ ok: false, installed: false, message: "Installation annulée." }, { ok: true, installed: false }]) {
+        api.call = async () => result;
+        auto.onclick();
+        await assert.rejects(approvals.pop()(), /annulée|non confirmée/);
+        assert.equal(auto.hidden, false);
+        assert.equal($("#rcm-access").hidden, false);
+      }
+      api.call = installed;
+      auto.onclick();
+      await approvals.pop()();
+      assert.deepEqual(calls, [["sensors_setup.install", { confirm: true }]]);
+    } finally { window.close(); }
+  });
+  test("eligibility is rechecked on confirmation and temporary access never installs the service", async () => {
+    const { $, window, calls, approvals, tick, blocked, now } = boardFixture({ board_auto_available: true });
+    try {
+      const auto = $("#rcm-auto"), once = $("#rcm-access");
+      auto.onclick();
+      tick({ ...blocked, timestamp: now, board_auto_available: false });
+      await approvals.pop()();
+      assert.deepEqual(calls, []);
+      assert.equal(auto.hidden, true);
+      assert.equal(once.textContent.trim(), "Autoriser la lecture");
+      tick({ ...blocked, timestamp: now + 3000 });
+      once.onclick();
+      await approvals.pop()();
+      assert.deepEqual(calls, [["cooling.connect", { confirm: true }]]);
+    } finally { window.close(); }
+  });
+  test("blocked CPU needs explicit confirmation and only a telemetry tick updates the plot", async () => {
+    const { $, window, calls, approvals, history, tick, now } = boardFixture();
+    try {
+      const access = $("#rcm-access");
+      assert.equal(access.hidden, false);
+      assert.equal($("#rcm-auto").hidden, true);
+      assert.match($("#rcm-chart .empty").textContent, /autorisation/i);
+      assert.equal(approvals.length, 0);
+      access.onclick();
+      assert.equal(approvals.length, 1);
+      assert.deepEqual(calls, []);
+      await approvals[0]();
+      assert.deepEqual(calls, [["cooling.connect", { confirm: true }]]);
+      assert.equal(access.hidden, true);
+      assert.equal(history.length, 1);
+      assert.equal($("#rcm-current").textContent, "—");
+      assert.equal($(".trace").getAttribute("d"), "");
+      tick({ timestamp: now, cpu_temp: 47.5, board_provider: "acpi", cpu_sensor: "TSI0" });
+      assert.equal($("#rcm-current").textContent, "47,5 °C");
+      assert.equal($("#rcm-chart .empty").hidden, true);
+      assert.match($(".trace").getAttribute("d"), /^M1000\.00 /);
+      assert.equal(access.hidden, true);
+    } finally { window.close(); }
+  });
+  test("cancelled or unelevated access can be retried without losing earlier CPU readings", async () => {
+    const { $, window, api, calls, approvals, blocked, tick, now } = boardFixture();
+    try {
+      const access = $("#rcm-access"), connect = api.call;
+      tick({ timestamp: now, cpu_temp: 42 });
+      tick({ ...blocked, timestamp: now + 3000 });
+      assert.equal($("#rcm-chart .empty").hidden, true);
+      assert.equal(access.hidden, false);
+      api.call = async () => { throw Error("Autorisation Windows annulée."); };
+      access.onclick();
+      await assert.rejects(approvals.shift()(), /annulée/);
+      assert.equal(access.hidden, false);
+      api.call = async () => ({ connected: true, elevated: false });
+      access.onclick();
+      await assert.rejects(approvals.shift()(), /indisponible/);
+      assert.equal(access.hidden, false);
+      api.call = connect;
+      access.onclick();
+      await approvals.shift()();
+      assert.deepEqual(calls, [["cooling.connect", { confirm: true }]]);
+      assert.equal($("#rcm-current").textContent, "—");
+      tick({ timestamp: now + 6000, cpu_temp: 48 });
+      assert.equal($("#rcm-bounds").textContent, "Min. 42 °C   ·   Max. 48 °C");
+      assert.match($(".trace").getAttribute("d"), /^M[^L]+M1000\.00 /);
+    } finally { window.close(); }
+  });
+  test("GPU, active channels and existing elevation cannot initiate a new board session", async () => {
+    const { $, window, api, calls, approvals, blocked, tick, now } = boardFixture();
+    try {
+      window.drawMonitor($("main"), api, "gpu_temp");
+      assert.equal($("#rcm-access").hidden, true);
+      $("#rcm-access").onclick();
+      assert.equal(approvals.length, 0);
+      window.drawMonitor($("main"), api, "cpu_temp");
+      const access = $("#rcm-access");
+      access.onclick();
+      // Another control took ownership while the confirmation was pending.
+      tick({ ...blocked, timestamp: now, cooling_control: { connected: true, active: [{ channel: "gpu" }] } });
+      assert.equal(access.hidden, true);
+      await approvals.shift()();
+      tick({ ...blocked, timestamp: now + 3000, cooling_control: { connected: true, elevated: true, active: [] } });
+      assert.equal(access.hidden, true);
+      access.onclick();
+      tick({ ...blocked, timestamp: now + 6000, board_access_required: false });
+      assert.equal(access.hidden, true);
+      assert.equal(approvals.length, 0);
+      assert.deepEqual(calls, []);
+    } finally { window.close(); }
+  });
   test("a PC without GPU telemetry starts on an available sensor and preserves explicit choices", () => {
     const now = Date.now();
     const { $, window, api, tick } = fixture([]);

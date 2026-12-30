@@ -29,7 +29,7 @@ function fixture(app = source) {
     throw Error(name);
   };
   const run = script => vm.runInContext(script, dom.getInternalVMContext());
-  run(icons + "\n" + app + "\ncall = mock; command = render = () => {};");
+  run(icons + "\n" + app + "\nlightAccess = true; call = mock; command = render = () => {};");
   const advance = async delay => {
     now += delay;
     for (const t of [...timers.values()]) if (t.delay === delay) await t.fn();

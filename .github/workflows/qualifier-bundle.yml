@@ -1,0 +1,72 @@
+name: Qualification de l’installation complète de Chroma
+
+on:
+  workflow_dispatch:
+    inputs:
+      verified_sha256:
+        description: SHA-256 vérifié du programme d’installation Chroma 1.0.5
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  qualify:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'devnsanchez/RustCore-Chroma' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, upgrade, rollback]
+    # La lecture d’un brouillon GitHub exige ce droit. Aucun jeton dans le banc.
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      EXPECTED: ${{ inputs.verified_sha256 }}
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Vérifier la révision et télécharger uniquement le candidat contrôlé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or
+              $env:EXPECTED -notmatch '\A[0-9a-f]{64}\z' -or $env:EXPECTED -match '^0+$') {
+            throw 'Révision, empreinte ou banc incorrect.'
+          }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -or $head -cne $env:GITHUB_SHA) { throw 'Révision locale incorrecte.' }
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          $main = gh api "$repo/commits/main" --jq .sha
+          if ($LASTEXITCODE -or $main -cne $head) { throw 'La branche principale a changé.' }
+          $releases = gh api "$repo/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Lecture des brouillons impossible.' }
+          $draft = @($releases | Where-Object tag_name -CEQ "windows-$head")
+          if ($draft.Count -ne 1 -or $draft[0].draft -ne $true -or $draft[0].prerelease -ne $false -or
+              $draft[0].target_commitish -cne $head -or $draft[0].assets.Count -ne 1) {
+            throw 'Un seul candidat est attendu dans le brouillon de la révision exacte.'
+          }
+          $name = 'RustPilot-chroma-1.0.5-windows-x64-setup.exe'
+          $asset = $draft[0].assets[0]
+          if ($asset.name -cne $name -or $asset.state -cne 'uploaded' -or
+              $asset.id -notmatch '\A[1-9][0-9]+\z' -or $asset.size -lt 4096 -or
+              $asset.digest -cne "sha256:$($env:EXPECTED.ToLowerInvariant())") {
+            throw 'Identité GitHub du fichier incorrecte.'
+          }
+          $file = Join-Path $env:RUNNER_TEMP $name
+          if (Test-Path -LiteralPath $file) { throw 'Destination déjà occupée.' }
+          gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/$($asset.id)" > $file
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $file).Length -ne $asset.size -or
+              (Get-FileHash -LiteralPath $file).Hash -ne $env:EXPECTED) { throw 'Fichier altéré.' }
+          Write-Host "Révision $head · fichier $($asset.id) · SHA-256 $env:EXPECTED"
+      - name: Tester sur le serveur jetable sans démarrer Chroma
+        run: ./scripts/Test-BundleCI.ps1

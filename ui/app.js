@@ -245,6 +245,7 @@ const api = {
   getSettings: () => S,
   toast: notify,
   sample: () => sample,
+  sensorPreview: () => sensorPreview(),
   inventory: () => inv,
   history: () => history,
   razer: () => razer,
@@ -391,47 +392,71 @@ let towerAccess = "idle", towerSent = false, closing = false;
 let towerStartup = null, towerStartupPending = false, towerPrepared = false, towerError = "";
 // These grants belong only to the current process. Loading a profile,
 // restoring settings or inserting hardware never grants either permission.
-let lightAccess = false, asusConsent = false;
-async function permitLights(enabled) {
-  if (busy || liveBusy() || settling() || closing || towerAccess === "asking" || rulesBusy)
-    throw Error("Attends la fin de la commande en cours.");
-  if (!enabled) {
-    stopStream();
-    rulePermit = false;
-    if (directSession.active || aura.active)
-      throw Error("Libère d’abord le contrôle ASUS depuis Paramètres.");
-  }
-  const access = await call("access.lights", {enabled, confirm:true});
-  lightAccess = access.lights === true;
-  asusConsent = access.tower === true;
-  liveKeys = [];
-  last = [];
+let lightAccess = false, asusConsent = false, sessionRequested = false;
+// This flag comes from the native service check, never from a saved profile.
+// It only unlocks browsing. Every hardware grant still requires access.session.
+const sensorPreview = () => window.chromaSensorsReady === true && !lightAccess;
+async function openSession() {
+  const access = await call("access.session", {confirm:true});
+  if (access?.lights !== true || access.tower !== true ||
+      access.cooling?.connected !== true || access.cooling.elevated !== true)
+    throw Error("Accès incomplet. Quitte Chroma puis rouvre-le.");
+  lightAccess = asusConsent = true;
+  if (access.asus) directSession = access.asus;
+  // The graph still takes its readings exclusively from the normal sensor tick.
+  sample.cooling_control = access.cooling;
+  towerStartupPending = true;
   render();
+  prepareTowerAtLaunch();
+  checkSetup(true);
 }
-function lightDialog() {
-  if (lightAccess) return permitLights(false);
-  dialog("Autoriser les envois lumineux ?",
-    "<p>Les prochains gestes pourront modifier les LED des appareils sélectionnés, y compris les périphériques Razer. Les profils déjà ouverts ne seront pas envoyés.</p><p>L’autorisation expire en quittant Chroma. La suspension du service ASUS et les moteurs nécessitent un accord distinct.</p>",
-    "Autoriser pour cette session", () => permitLights(true));
+function requestSessionAtStartup() {
+  if (!sensorPreview()) return requestSession();
 }
-function towerDialog() {
-  if (!lightAccess) return lightDialog();
-  dialog("Suspendre l’éclairage ASUS ?",
-    "<p>LightingService gère toutes les LED ASUS. Chroma pourra le suspendre pendant cette session, y compris lors des reprises. La ventilation reste indépendante.</p><p>Utilise Rendre le contrôle à ASUS pour arrêter la session. Si tu as demandé de conserver la couleur en quittant, le service pourra rester en pause.</p>",
-    "Autoriser l’accès ASUS", async () => {
-      if (!lightAccess || closing || aura.active || busy || liveBusy() || settling())
-        throw Error("Attends la fin des envois ou libère la session Aura.");
-      asusConsent = (await call("access.tower", {enabled:true, confirm:true})).tower === true;
-      if (!asusConsent) throw Error("Accès ASUS non autorisé.");
-      towerAccess = "idle";
-      towerError = "";
-      towerStartupPending = true;
-      await prepareTowerAtLaunch();
-      render();
-      notify("Accès ASUS autorisé. Choisis une couleur ou utilise Renvoyer.");
-    });
+function requestSession() {
+  if (!ready || hidden || document.hidden || window.chromaSmoke || window.benchmark ||
+      closing || lightAccess || sessionRequested || dlg.open) return;
+  const optional = sensorPreview();
+  const details = (optional
+    ? "<p>Le suivi CPU reste disponible sans autorisation. Cet accès permet de commander les LED, dont l’éclairage ASUS, et le refroidissement pour cette session.</p>"
+    : "<p>Chroma utilisera les LED, l’éclairage ASUS, les sondes CPU et le moteur de refroidissement pour cette session.</p>") +
+    "<p>Aucune couleur ni courbe ne sera appliquée à l’ouverture. Le contrôle direct peut suspendre l’éclairage ASUS ou le service NZXT CAM.</p>";
+  if (!window.chromaNeedsUac) {
+    dialog("Autoriser les accès de Chroma ?", details, "Autoriser", openSession, {quitOnCancel:!optional});
+    return;
+  }
+  // Windows supplies the only consent button. Keep the editor inert even if
+  // the user reopens the tray while the worker is still starting.
+  sessionRequested = true;
+  dialog("Autorisation Windows en cours", details, null, null, {quitOnCancel:!optional});
+  return openSession().then(() => dlg.close()).catch(error => {
+    if (optional) {
+      dlg.close();
+      notify(error.message);
+      return;
+    }
+    $("#modalError").textContent = error.message;
+    if (!lightAccess) return window.requestClose(true);
+  }).finally(() => {
+    if (optional) sessionRequested = false;
+  });
 }
-const automaticTower = session => ["relay", "direct"].includes(session.access);
+// After a manual hand-back the user must explicitly resume the tower. This
+// reuses the running session and never triggers another Windows prompt.
+async function resumeTower() {
+  if (!lightAccess || asusConsent) return;
+  if (closing || aura.active || busy || liveBusy() || settling())
+    throw Error("Attends la fin des envois ou libère la session Aura.");
+  asusConsent = (await call("access.tower", {enabled:true, confirm:true})).tower === true;
+  if (!asusConsent) throw Error("Accès ASUS non autorisé.");
+  towerAccess = "idle";
+  towerError = "";
+  towerStartupPending = true;
+  await prepareTowerAtLaunch();
+  render();
+  notify("Accès ASUS rétabli. Choisis une couleur ou utilise Renvoyer.");
+}
+const automaticTower = session => ["relay", "direct", "session"].includes(session.access);
 const canAcquireTower = () => lightAccess && asusConsent && dashboardVisible() && !closing && !aura.active && !stream &&
   !installingSetup && zones.includes("board") && allow("board");
 // Après accord explicite uniquement. Ne pas prendre la main après une restitution
@@ -462,7 +487,7 @@ function prepareTowerAtLaunch() {
   return towerStartup;
 }
 async function acquireTower(silent = false, forColor = false) {
-  if (!lightAccess || !asusConsent) throw Error("Autorise la suspension ASUS avec le bouton Accès ASUS.");
+  if (!lightAccess || !asusConsent) throw Error("Pour réactiver la suspension ASUS, choisis Reprendre la tour.");
   if (installingSetup) throw Error("Installation ASUS en cours. Réessaie après l’installation.");
   towerError = "";
   towerPrepared = false;
@@ -619,7 +644,7 @@ async function drainOutput(out, settled = false) {
           towerSent = false;
           const entry = batch[0][1];
           if (!asusConsent)
-            throw Error("Tour en aperçu. Utilise Accès ASUS pour autoriser la suspension du service.");
+            throw Error("ASUS contrôle la tour. Choisis Reprendre la tour.");
           if (towerAccess === "paused")
             throw Error(towerError || "ASUS contrôle la tour. Utilise Renvoyer pour réactiver son accès.");
           if (!canAcquireTower() || towerAccess === "asking")
@@ -738,13 +763,21 @@ function tick() {
   updateAnimation();
 }
 reducedMotion.addEventListener("change", updateAnimation);
-function dialog(title, body, ok = "Continuer", callback) {
+function dialog(title, body, ok = "Continuer", callback, {quitOnCancel = false} = {}) {
+  if (dlg.open && !lightAccess) return;
   if (dlg.open) dlg.close();
   dlg.setAttribute("aria-label", title);
-  dlg.innerHTML = `<form class="stack"><div class="spread"><h2>${esc(title)}</h2>${button("close", "X", "Fermer", "sq flat")}</div><div class="dialog-body stack">${body}</div><footer><div class="warn sm" id="modalError" role="status"></div><div class="actions">${ok ? button("close", null, "Annuler") + '<button class="primary" type="submit">' + esc(ok) + "</button>" : button("close", null, "Fermer", "primary")}</div></footer></form>`;
+  const cancel = quitOnCancel ? button("quit", null, "Quitter") : button("close", null, "Annuler");
+  const actions = ok ? cancel + '<button class="primary" type="submit">' + esc(ok) + "</button>"
+    : quitOnCancel ? cancel : button("close", null, "Fermer", "primary");
+  dlg.innerHTML = `<form class="stack"><div class="spread"><h2>${esc(title)}</h2>${quitOnCancel ? "" : button("close", "X", "Fermer", "sq flat")}</div><div class="dialog-body stack">${body}</div><footer><div class="warn sm" id="modalError" role="status"></div><div class="actions">${actions}</div></footer></form>`;
   dlg.showModal();
   dlg.oncancel = (e) => {
-    if (dlg.querySelector("[type=submit]:disabled")) e.preventDefault();
+    if (dlg.querySelector("[type=submit]:disabled")) return e.preventDefault();
+    if (quitOnCancel) {
+      e.preventDefault();
+      window.requestClose(true);
+    }
   };
   dlg.querySelector("form").onsubmit = async (e) => {
     e.preventDefault();
@@ -813,14 +846,13 @@ function nav() {
   };
   $("#head").innerHTML =
     `<div><h1>${pages[page][1]}</h1><div class="lead">${esc(lead[page])}</div></div><div class="row">
-    ${["home","studio","profiles","settings","display"].includes(page) && (lightAccess || !target() || !["home","studio"].includes(page))
-      ? button("lightsAccess",lightAccess ? "LockOpen" : "Lock",lightAccess ? "LED en direct" : "Activer les LED…",lightAccess ? "small active" : "small primary") : ""}
     ${button("undo", "Undo2", "Annuler la dernière modification", "sq flat")}
     <select id="quick" aria-label="Activer un profil lumineux">${profiles()
       .map((p) => `<option ${p.name === S.active ? "selected" : ""}>${esc(p.name)}</option>`)
       .join("")}</select>
     ${button("save", "Save", "Enregistrer sous…", "sq")}
-    ${lightAccess ? button("toggle", "Power", muted ? "Rallumer les LED" : "Éteindre les LED", muted ? "active" : "") : ""}</div>`;
+    ${lightAccess ? button("toggle", "Power", muted ? "Rallumer les LED" : "Éteindre les LED", muted ? "active" : "")
+      : sensorPreview() ? button("authorizeControls", "Lock", "LED et refroidissement") : ""}</div>`;
   $("#quick").onchange = (e) => choose(e.target.value, true);
 }
 function selectZone(k, multi) {
@@ -869,12 +901,10 @@ function inspector() {
    .join("")}</div>
  ${range("brightness", selection.length === zones.length ? "Luminosité générale" : "Luminosité des zones", selection.length === zones.length ? s.master : (s.levels[k] ?? 100))}
  <div class="spread"><small id="sync" role="status" class="row"></small>${button("nav:studio", "SlidersHorizontal", "Studio", "small flat")}</div>
- <div class="bottom">${lightAccess
-   ? button("resend", "RefreshCw", "Renvoyer") + button("test", "Timer", "Tester 10 s") + button("report", "ClipboardList", "Détail des envois", "sq flat")
-   : button("lightsAccess", "Lock", "Activer les LED…", "primary")}</div></section>`;
+ ${lightAccess ? `<div class="bottom">${button("resend", "RefreshCw", "Renvoyer")}${button("test", "Timer", "Tester 10 s")}${button("report", "ClipboardList", "Détail des envois", "sq flat")}</div>` : ""}</section>`;
 }
 function needsTowerAccess() {
-  return !["relay", "direct"].includes(directSession.access) &&
+  return !automaticTower(directSession) &&
     !aura.active && !directSession.active && towerAccess === "idle" &&
     status.devices.some(d => d.id === "board" && d.needsExclusive);
 }
@@ -894,7 +924,7 @@ function previewStatus() {
     failed.length ? failed.map(r => label(r.zone)).join(", ") + " · échec" :
     relevant.length !== liveKeys.length ? "Envoi non confirmé" :
     muted ? "Extinction demandée" : dark ? "Luminosité à 0 %" :
-    picked().includes("board") && needsTowerAccess() ? "Tour · accord Windows nécessaire" :
+    picked().includes("board") && needsTowerAccess() ? "Tour · accès à rétablir" :
     liveKeys.includes("board") && last.some(r => r.zone === "board" && r.ok && !r.verified)
       ? "Tour · envoi USB sans relecture" :
     relevant.length ? relevant.every(r => r.verified) ? "Couleur relue en USB" : "Envoi sans relecture complète" :
@@ -1186,7 +1216,7 @@ function toggleStream() {
     return;
   }
   const keys = picked().filter((k) => ["monitor", "board"].includes(k));
-  if (!lightAccess) return lightDialog();
+  if (!lightAccess) return;
   if (!aura.active || !keys.length) {
     notify("Active le service Aura dans Paramètres et sélectionne une zone ASUS.");
     return;
@@ -1696,7 +1726,7 @@ function diagnostic() {
 let appVersion = "", openingUpdate = false, startupAvailable = true;
 let asusSetup = null, checkingSetup = false, installingSetup = false, setupDismissed = false;
 function setupVisible() {
-  return ready && !hidden && !mini && !document.hidden && !window.chromaSmoke && !window.benchmark;
+  return ready && lightAccess && !hidden && !mini && !document.hidden && !window.chromaSmoke && !window.benchmark;
 }
 function setupSession() {
   return aura.active || directSession.active || camSession.active || sample.kraken_watching ||
@@ -1711,7 +1741,7 @@ function setupBusy() {
 function setupEligible() {
   return asusSetup?.eligible === true && asusSetup.available === true &&
     asusSetup.installed === false && asusSetup.busy === false &&
-    !["direct", "relay"].includes(directSession.access);
+    !automaticTower(directSession);
 }
 function offerSetup() {
   return setupVisible() && setupEligible() && !setupDismissed && S.deferAsusSetup !== true &&
@@ -1811,7 +1841,7 @@ async function installSetup() {
   }
 }
 window.requestClose = (quitFromTray = false) => {
-  if (!quitFromTray && !window.trayUnavailable && S.closeToTray === true) return command("hide");
+  if ((lightAccess || sensorPreview()) && !quitFromTray && !window.trayUnavailable && S.closeToTray === true) return command("hide");
   return action("quit").catch(e => notify(e.message));
 };
 
@@ -1868,7 +1898,7 @@ function settingsPage() {
  <section class="pad stack"><h2>Application</h2><div class="spread">Thème<select id="theme">${choices({ dark: "Sombre", light: "Clair", system: "Windows" }, S.theme || "dark")}</select></div>
  ${check("startup", "Démarrer avec Windows dans la zone de notification", boot)}
  ${!startupAvailable ? "<small>Entrée de démarrage inaccessible ou utilisée par une autre installation.</small>" : ""}
- ${board ? `${check("autoTower", "Préparer la tour dès mon accord ASUS", S.autoTower === true)}
+ ${board ? `${check("autoTower", "Préparer la tour à l’ouverture", S.autoTower === true)}
  <small>Si ASUS contrôle la tour, Chroma suspend son service d’éclairage et vérifie la connexion USB. Aucune couleur n’est envoyée.</small>
  ${check("keepLights", "Garder la couleur de la tour en quittant", S.keepLights === true)}
  <small>Après un envoi direct réussi, le service d’éclairage ASUS reste en pause. Les couleurs fixes restent sur les appareils alimentés. Les animations cessent à la fermeture.</small>` : ""}
@@ -2154,17 +2184,18 @@ async function action(key) {
   if (installingSetup && ["lease","resumeAsus","aura","camLease","watchKraken","update"].includes(id))
     return notify("Attends la fin de l’installation ASUS.");
   switch (id) {
-    case "lightsAccess":
-      return lightDialog();
-    case "towerConsent":
-      return towerDialog();
+    case "authorizeControls":
+      if (sensorPreview()) return requestSession();
+      break;
+    case "resumeTower":
+      return resumeTower();
     case "installAsus":
       return installSetup();
     case "deferAsus":
       if (setupVisible() && !installingSetup) return deferSetup();
       break;
     case "close":
-      dlg.close();
+      if (lightAccess || (sensorPreview() && !sessionRequested)) dlg.close();
       break;
     case "nav":
       if (v === "settings") checkSetup(true);
@@ -2388,7 +2419,7 @@ async function action(key) {
       await rules();
       break;
     case "arm":
-      if (!lightAccess && !rulePermit) return lightDialog();
+      if (!lightAccess && !rulePermit) return;
       if (rulePermit) {
         rulePermit = false;
         render();
@@ -2404,17 +2435,17 @@ async function action(key) {
         );
       break;
     case "resend":
-      if (!lightAccess) return lightDialog();
+      if (!lightAccess) return;
       if (!picked().length) return notify("Sélection verrouillée.");
       if (picked().includes("board") && towerAccess !== "asking") towerAccess = "idle";
       liveScene();
       break;
     case "test":
-      if (!lightAccess) return lightDialog();
+      if (!lightAccess) return;
       testScene();
       break;
     case "toggle":
-      if (!lightAccess) return lightDialog();
+      if (!lightAccess) return;
       if (!zones.some(allow)) return notify("Zones verrouillées.");
       muted = !muted;
       liveScene(zones);
@@ -2462,7 +2493,7 @@ async function action(key) {
       return notify(state.message);
     }
     case "lease":
-      if (!directSession.active && !asusConsent) return towerDialog();
+      if (!directSession.active && !asusConsent) return resumeTower();
       await refresh();
       if (directSession.active) leaseDialog();
       else if (towerAccess !== "asking") {
@@ -2535,7 +2566,7 @@ async function action(key) {
       notify("Inventaire actualisé.");
       break;
     case "aura":
-      if (!lightAccess && !aura.active) return lightDialog();
+      if (!lightAccess && !aura.active) return;
       dialog(
         aura.active ? "Libérer les appareils ASUS ?" : "Activer le contrôle ASUS ?",
         `<p>${esc(aura.message)}</p><p>Cette action concerne tous les appareils Aura, même si une seule zone est sélectionnée. L’effet précédent pourra nécessiter une nouvelle sélection dans Armoury Crate.</p>`,
@@ -2651,6 +2682,7 @@ window.visibility = (v) => {
     stopStream();
     paintSetup();
   } else {
+    requestSessionAtStartup();
     prepareTowerAtLaunch();
     checkSetup(wasHidden);
     if (ready && !mini && !window.chromaSmoke && !window.benchmark && !liveBusy() && !settling()) {
@@ -2670,12 +2702,13 @@ window.trayAction = (cmd) => {
   window.visibility(true);
   document.body.classList.toggle("mini", mini);
   if (cmd === "profiles" || cmd === "sensors") go(cmd === "sensors" ? "monitor" : "profiles");
-  else if (cmd === "toggle") action("toggle");
+  else if (cmd === "toggle" && lightAccess) action("toggle");
 };
 document.addEventListener("visibilitychange", () => {
   updateAnimation();
   if (document.hidden) paintSetup();
   else {
+    requestSessionAtStartup();
     prepareTowerAtLaunch();
     checkSetup();
     resumeDashboard();
@@ -2707,6 +2740,7 @@ async function init() {
   drawMeters();
   render();
   if (window.trayStart) window.visibility(false);
+  requestSessionAtStartup();
   if (window.benchmark) {
     const delay = (ms) => new Promise((r) => setTimeout(r, ms));
     await delay(16500);
@@ -2799,7 +2833,7 @@ function lightsToolbar(){
   ${zones.includes("ring")?button("quickLight:kraken","Droplets","Kraken","small"):""}
   ${zones.includes("board")?button("syncTower:custom","Palette","Couleur commune","small"):""}
   ${directSession.active?button("lease","Plug","Rendre à ASUS","flat small"):
-    lightAccess && !asusConsent && zones.includes("board") ? button("towerConsent", "Plug", "Accès ASUS…", "small") : ""}
+    lightAccess && !asusConsent && zones.includes("board") ? button("resumeTower", "Plug", "Reprendre la tour", "small") : ""}
   ${camSession.active?button("camLease","Plug","Rendre à NZXT","flat small"):""}
   </div>`;
 }
@@ -2865,7 +2899,7 @@ function quickLight(targetId) {
     ${quickSwatches("quick")}
     ${board && !aura.active ? `<label class="stack">Sortie<select id="qmode">${choices(outputMethods,S.outputMethod || "auto")}</select></label>
       <small>La sortie Gen1 change le protocole de la prise adressable.</small>` : ""}
-    <small>Couleur mémorisée dans l’éditeur.</small><small id="liveNote" role="status">${board && needsTowerAccess() ? "Windows demandera l’accord pour suspendre l’éclairage ASUS." : ""}</small>`, null);
+    <small>Couleur mémorisée dans l’éditeur.</small><small id="liveNote" role="status">${board && needsTowerAccess() ? "Rouvre Chroma pour rétablir l’accès ASUS." : ""}</small>`, null);
   const apply = c => {
     if ($("#qmode")) S.outputMethod = $("#qmode").value;
     S.quickColors = {...S.quickColors, [targetId]:c};
@@ -2944,7 +2978,7 @@ function camLeaseDialog() {
   const start = !camSession.active;
   dialog(start ? "Accès direct au Kraken" : "Rendre le Kraken à NZXT ?",
     start ? `<p>Quitte NZXT CAM depuis son icône près de l’horloge. Vérifie que le refroidissement fonctionne sans l’application.</p>
-    <p>Après contrôle des sondes, Windows demandera de suspendre CAMService. Le suivi continue en arrière-plan. Les effets et profils logiciels de CAM peuvent s’interrompre.</p>
+    <p>Après contrôle des sondes, Chroma suspendra CAMService. Le suivi continue en arrière-plan. Les effets et profils logiciels de CAM peuvent s’interrompre.</p>
     <div class="box warn sm">Chroma rétablit le service à la sortie, après 8 h ou après 25 s sans mesures valides. Rouvre toi-même NZXT CAM pour retrouver ses profils. Cette session ne valide pas une désinstallation.</div>` :
     "<p>Chroma rétablira CAMService et reviendra à la lecture automatique des sondes.</p>",
     start ? "Vérifier et activer" : "Relancer le service", async () => {
@@ -2986,7 +3020,7 @@ function syncTower(custom = false) {
     ${screen ? check("syncScreen","Inclure le dos de l’écran") : ""}
     ${kraken ? check("syncKraken","Logo et anneau du Kraken",true) : ""}
     ${accessories.length ? check("syncRazer",accessories.map(label).join(" · "),true) : ""}
-    <small>${lightAccess ? "Envoi immédiat et mémorisation dans l’éditeur." : "Aperçu uniquement. Active les envois lumineux avant de transmettre."}</small><small id="liveNote" role="status">${needsTowerAccess() ? "Windows demandera l’accord pour suspendre l’éclairage ASUS." : ""}</small>`, null);
+    <small>${lightAccess ? "Envoi immédiat et mémorisation dans l’éditeur." : "Aperçu uniquement."}</small><small id="liveNote" role="status">${needsTowerAccess() ? "Rouvre Chroma pour rétablir l’accès ASUS." : ""}</small>`, null);
   bindQuick($("#syncColor"), $("#syncHex"), "common", apply);
   for (const el of $$("#syncKraken, #syncScreen, #syncRazer"))
     el.onchange = () => { if (el.checked) apply($("#syncColor").value.toUpperCase()); };
@@ -2996,8 +3030,9 @@ function asusControls() {
   const access = directSession.access === "relay" && directSession.ok === false ? "Accès au relais ASUS à vérifier" :
     directSession.access === "relay" ? "Relais ASUS installé · accès automatique" :
     directSession.access === "direct" ? "Accès direct autorisé" :
+    directSession.access === "session" ? "Accès ASUS autorisé pour cette session" :
     asusSetup?.installed ? "Module ASUS installé" :
-    "L’accès temporaire peut demander un accord Windows à chaque session.";
+    "Rouvre Chroma pour rétablir l’accès Windows.";
   const taken = status.devices.some(d => d.id === "board" && d.detected !== false &&
     d.conflicts?.length === 1 && d.conflicts[0] === "ASUS LightingService");
   const detail = active ? "USB direct en cours. Le service de ventilation reste actif."

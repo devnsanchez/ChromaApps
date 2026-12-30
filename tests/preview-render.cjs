@@ -38,7 +38,7 @@ const html = read("ui/index.html")
       S = normalize({theme:"dark", version:1, scene:{colors:{
         board:"#FF783B", ring:"#F6C453", logo:"#F6C453", keyboard:"#65C8F6", mouse:"#65C8F6", dock:"#65C8F6"
       }}});
-      ready = true;
+      ready = lightAccess = true;
       sample = {cpu_temp:45, gpu_temp:52, liquid_temp:31, pump_rpm:1985};
       drawMeters();
       render();

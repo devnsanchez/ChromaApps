@@ -68,6 +68,11 @@ const passive = ["inventory", "sensors", "rgb.check", "razer.check", "display.re
     await page.exposeFunction("invokeNative", (msg) => {
       actions.push(msg);
       if (msg.action === "frameTheme") return null;
+      if (msg.action === "aura_setup.status") return {eligible:false};
+      if (msg.action === "access.session") {
+        assert.equal(msg.confirm, true);
+        return {lights:true, tower:true, cooling:{connected:true,elevated:true}};
+      }
       if (msg.action === "rgb.live") {
         const results = Object.entries(msg.colors).map(([zone, color]) =>
           ({ zone, color, ok: true, status: "sent", message: "Simulation" }));
@@ -128,7 +133,10 @@ const passive = ["inventory", "sensors", "rgb.check", "razer.check", "display.re
         }),
     );
     await page.setContent(src);
-    await page.waitForSelector("#quick");
+    await page.waitForSelector('#dialog[open] [data-act="quit"]');
+    await page.evaluate(() => document.querySelector("#dialog form").requestSubmit());
+    await page.waitForSelector('[data-act="toggle"]');
+    assert.equal(liveSince(0).length, 0);
     await page.evaluate((v) => window.onSample(v), captured.sensors);
     const click = (a) =>
       page

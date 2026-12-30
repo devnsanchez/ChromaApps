@@ -52,7 +52,7 @@ jobs:
             if ($item -cnotin $expected) { throw "Fichier imprévu : $item" }
           }
           ./tools/Build-Installer.ps1
-          $asset = "RustPilot-chroma-$version-windows-x64.msi"
+          $asset = "RustPilot-chroma-$version-windows-x64-setup.exe"
           if (!(Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Installateur absent" }
           "ASSET=$asset" >> $env:GITHUB_ENV
           "VERSION=$version" >> $env:GITHUB_ENV
@@ -95,7 +95,7 @@ jobs:
           $head = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq .sha
           if ($LASTEXITCODE) { throw 'Vérification de la branche impossible' }
           if ($head -ne $env:GITHUB_SHA) { Write-Host 'Révision remplacée sur main.'; exit 0 }
-          $notes = "Installez RustCore Chroma pour votre compte Windows x64. RustApps peut également vérifier et installer cette version."
+          $notes = "Ce fichier installe RustCore Chroma et le service local de lecture des sondes CPU. Sur la carte ASUS B550-F compatible, le suivi fonctionne ensuite sans redemander les droits administrateur à chaque ouverture."
           $actual = ./tools/Sign-Installer.ps1 -VerifyOnly -Version $env:VERSION -Path $env:ASSET
           if (!$actual -or $actual -cne $env:VERIFIED_DIGEST) { throw 'Paquet signé modifié.' }
           Write-Host "SHA-256 définitif du paquet signé · $actual"

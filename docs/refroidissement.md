@@ -34,7 +34,7 @@ Dans **Simulateur**, fais varier les trois températures ou choisis un incident.
 
 ## Régler les vitesses en direct
 
-1. Si nécessaire, sélectionne **Mesures du PC → Autoriser l’accès avancé** et confirme la demande de droits Windows. L’éditeur garde ses droits ordinaires. Aucun pilote ni service n’est installé ou arrêté. L’autorisation seule ne change aucune consigne. Après un refus, la même commande permet de redemander les droits.
+1. Choisis **LED et refroidissement** si Chroma s’ouvre en aperçu, puis confirme l’accès. Le moteur de refroidissement reçoit les droits Windows et l’éditeur garde ses droits ordinaires. L’autorisation seule ne change aucune consigne. Si tu as fermé le moteur, **Mesures du PC → Autoriser l’accès avancé** permet de le rouvrir manuellement.
 2. Dans **Mesures du PC**, vérifie l’état du canal avant de le modifier. La ligne « Consigne Chroma » donne la consigne ASUS ou NVIDIA après application des limites. Une variation des tr/min peut prendre plusieurs secondes. Une courbe modifiée loin de la température actuelle peut donner la même consigne. **Appliquer au matériel…** permet de reprendre une courbe sauvegardée sans devoir la modifier.
 3. **Rendre le contrôle** restitue le canal choisi. **Terminer la session** arrête le moteur logiciel et demande la restitution de toutes ses commandes. Les courbes embarquées du Kraken sont indépendantes de cette session.
 4. Si le PC perd une sonde requise ou qu’un logiciel tiers reprend un canal, vérifie les alertes dans la page et la régulation de la carte mère. Une erreur de restitution nécessite de contrôler les ventilateurs avant de remettre le PC en charge.

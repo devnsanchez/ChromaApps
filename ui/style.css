@@ -680,9 +680,6 @@ body:has(dialog[open]) #asusOffer {
   gap: 5px;
   margin-top: auto;
 }
-.inspector .bottom > [data-act="lightsAccess"] {
-  grid-column: 1 / -1;
-}
 .inspector #sync {
   overflow-wrap: anywhere;
 }
@@ -871,6 +868,20 @@ dialog .actions {
 }
 .mini .box {
   padding: 8px;
+}
+.mini #dialog {
+  padding: 10px 14px;
+  max-height: 96dvh;
+}
+.mini #dialog > form {
+  max-height: calc(96dvh - 22px);
+  gap: 6px;
+}
+.mini #dialog footer,
+.mini #dialog .actions {
+  padding-top: 0;
+  margin-top: 0;
+  border: none;
 }
 @media (min-height: 950px) {
   .inspector {

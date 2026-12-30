@@ -27,6 +27,8 @@ const doc = read("ui/index.html")
         },
         status: { version: "test" },
         frameTheme: null,
+        "aura_setup.status": { eligible: false },
+        "access.session": { lights: true, tower: true, cooling: { connected: true, elevated: true } },
         inventory: { devices: zones.map((zone) => ({ id: zone, name: "Appareil de test", zones: [zone] })) },
         "rgb.check": { devices: [
           { id: "board", zones: ["board"], detected: true, ready: true, conflicts: [] },
@@ -58,7 +60,9 @@ const doc = read("ui/index.html")
       }};
     });
     await page.setContent(doc);
-    await page.waitForSelector("#quick");
+    await page.waitForSelector('#dialog[open] [data-act="quit"]');
+    await page.evaluate(() => document.querySelector("#dialog form").requestSubmit());
+    await page.waitForSelector('[data-act="resend"]');
     const click = (key) => page.locator(`[data-act="${key}"]`).first().click();
     const lock = (key) => page.locator(`[data-act="lockZone:${key}"]`);
     const zone = (key) => page.locator(`[data-zone="${key}"]`);

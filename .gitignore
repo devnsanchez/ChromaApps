@@ -1,6 +1,7 @@
 /target/
 /update-out/
 /dist/
+/RustPilot-chroma-*-windows-x64-setup.exe
 /evidence/
 /PROMPT-*.md
 /docs/validation.md

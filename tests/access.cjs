@@ -524,7 +524,7 @@ test("rendre la main à ASUS empêche la reprise même après un retour de visib
   await idle();
   assert.equal(state.starts.length,0);
   assert.equal(run("asusConsent"),false);
-  await run('towerDialog(); release()');
+  await run('action("resumeTower")');
   await run('action("resend")');
   await idle();
   assert.equal(state.starts.length,1);
@@ -875,24 +875,202 @@ test("sans accord, une sauvegarde ou un profil importé ne peut autoriser le mat
   await assert.rejects(run("acquireTower()"),/suspension ASUS/);
 });
 
-test("l’autorisation lumineuse expire sans reprendre automatiquement la tour",async()=>{
-  const {run,writes,calls}=fixture(undefined,false);
-  run(`
-    let ok;
-    dialog = (_title,_body,_label,cb) => {ok = cb};
-    call = (action,args) => action === 'access.lights'
-      ? Promise.resolve({lights:args.enabled,tower:false}) : callMock(action,args);
-    lightDialog();
+// Exercise the real startup and dialog callbacks without a browser or input events.
+function lightingPromptFixture() {
+  const form = {}, submit = {}, error = {};
+  const modal = {
+    firstChild:form, shows:0, open:false,
+    setAttribute() {},
+    showModal() { this.shows++; this.open = true; },
+    close() { this.open = false; },
+    querySelector(selector) {
+      if (selector === "form") return form;
+      if (selector === "[type=submit]:disabled" && !submit.disabled) return null;
+      return submit;
+    }
+  };
+  const f = fixture({"#dialog":modal, "#modalError":error, "#main":{}, "#menu":{},
+    "#sub":{}, "#head":{}, "#engine":{}, "#quick":{}}, false);
+  f.run(`
+    ready = false;
+    document.body = {classList:{toggle(){}}};
+    theme = drawMeters = updateAnimation = checkSetup = () => {};
+    globalThis.setInterval = () => {};
+    let grants = [], reply = {lights:true, tower:true, asus:{access:"session"},
+      cooling:{connected:true,elevated:true,active:[]}};
+    call = async (name, args) => {
+      if (name === "access.session") { grants.push(args); return reply; }
+      if (name === "settings.get") return {version:1,autoTower:true,lightAccess:true,closeToTray:true};
+      if (name === "inventory") return {devices:[{id:"ring",zones:["ring"]}]};
+      if (name === "rgb.check") return {devices:[]};
+      if (["status","aura.status","direct.status","cam_direct.status"].includes(name)) return {};
+      return callMock(name,args);
+    };
   `);
-  assert.equal(run("lightAccess"),false);
-  await run("ok()");
-  assert.equal(run("lightAccess"),true);
-  assert.equal(run("asusConsent"),false);
-  await assert.rejects(run("acquireTower()"),/suspension ASUS/);
-  await run("permitLights(false)");
-  run('setColor("#440033")');
-  assert.deepEqual(calls,[]);
-  assert.deepEqual(writes,[]);
+  return {...f, modal, error, approve:() => form.onsubmit({preventDefault(){}})};
+}
+
+test("les sondes installées autorisent le suivi seul, même après une réouverture depuis la zone de notification", async () => {
+  for (const tray of [false, true]) {
+    const {run,modal,inputs,commands,calls,writes,saves} = lightingPromptFixture();
+    await run(`window.chromaSensorsReady = window.chromaNeedsUac = true; window.trayStart = ${tray}; init()`);
+    run('window.trayAction("sensors"); window.onSample({cpu_temp:46.5}); nav()');
+    assert.equal(run("history.at(-1).cpu_temp"), 46.5);
+    assert.match(inputs["#head"].innerHTML, /data-act="authorizeControls".*LED et refroidissement/);
+    assert.doesNotMatch(inputs["#head"].innerHTML, /data-act="toggle"/);
+    await run('window.requestClose()');
+    assert.deepEqual(commands, ["hide"]);
+    run('window.visibility(false); window.trayAction("toggle"); window.visibility(true); requestSessionAtStartup()');
+    assert.equal(modal.shows, 0);
+    assert.equal(run("lightAccess || asusConsent || muted || grants.length"), 0);
+    await run("window.prepareUpdate()");
+    assert.deepEqual(commands, ["hide","quitForUpdate"]);
+    assert.deepEqual([calls,writes,saves], [[],[],[]]);
+  }
+});
+
+test("le suivi reste ouvert après un refus Windows, seule une action explicite peut réessayer", async () => {
+  const {run,modal,inputs,commands,calls,writes} = lightingPromptFixture();
+  await run("window.chromaSensorsReady = window.chromaNeedsUac = true; init()");
+  run(`
+    let granted = reply, rejectGrant, message;
+    notify = m => message = m;
+    reply = new Promise((_, reject) => rejectGrant = reject);
+    let pending = action("authorizeControls");
+    window.trayAction("open");
+    action("authorizeControls");
+  `);
+  assert.equal(run("grants.length"), 1);
+  assert.equal(modal.open, true);
+  assert.match(modal.innerHTML, /LED.*ASUS.*refroidissement/);
+  await run('rejectGrant(Error("Annulé")); pending');
+  assert.equal(modal.open, false);
+  assert.equal(run("message"), "Annulé");
+  run('window.trayAction("sensors"); window.onSample({cpu_temp:45}); requestSessionAtStartup()');
+  assert.equal(run("grants.length"), 1);
+  assert.equal(run("lightAccess || asusConsent"), false);
+  assert.equal(run("history.at(-1).cpu_temp"), 45);
+  await run('reply = granted; action("authorizeControls")');
+  run('window.visibility(true); nav()');
+  assert.equal(run("lightAccess && asusConsent && sample.cooling_control.elevated"), true);
+  assert.equal(run("grants.length"), 2);
+  assert.match(inputs["#head"].innerHTML, /data-act="toggle"/);
+  assert.deepEqual([commands,calls,writes], [[],[],[]]);
+});
+
+test("avec les sondes et sans UAC, fermer la demande manuelle conserve le suivi", async () => {
+  const {run,modal,approve,commands} = lightingPromptFixture();
+  await run("window.chromaSensorsReady = true; init()");
+  assert.equal(modal.shows, 0);
+  await run('action("authorizeControls")');
+  assert.match(modal.innerHTML, /Annuler/);
+  await run('action("close")');
+  assert.equal(modal.open, false);
+  run('window.trayAction("open")');
+  assert.equal(run("grants.length"), 0);
+  await run('action("authorizeControls")');
+  await approve();
+  assert.equal(run("lightAccess && asusConsent"), true);
+  assert.deepEqual(commands, []);
+});
+
+test("sans UAC, un seul accord ouvre les accès LED, ASUS et CPU sans envoi", async () => {
+  const {run,modal,approve,inputs,calls,writes,saves} = lightingPromptFixture();
+  await run("init()");
+  assert.equal(modal.open, true);
+  assert.match(modal.innerHTML, /LED.*ASUS.*sondes CPU/);
+  assert.match(modal.innerHTML, /data-act="quit"/);
+  assert.doesNotMatch(modal.innerHTML, /data-act="close"|Annuler/);
+  await run('action("close"); window.trayAction("toggle"); dialog("Autre", "")');
+  assert.equal(modal.open, true);
+  assert.equal(modal.shows, 1);
+  assert.equal(run("lightAccess || asusConsent || muted || grants.length"), 0);
+  await approve();
+  assert.equal(modal.open, false);
+  assert.deepEqual(run("structuredClone(grants)"), [{confirm:true}]);
+  assert.equal(run("lightAccess && asusConsent && sample.cooling_control.elevated"), true);
+  assert.equal(run("rulePermit"), false);
+  assert.equal(run("automaticTower(directSession)"), true);
+  assert.doesNotMatch(run("lightsToolbar()"), /towerConsent/);
+  run('window.visibility(false); window.trayAction("open"); nav()');
+  assert.equal(modal.shows, 1);
+  assert.match(inputs["#head"].innerHTML, /data-act="toggle"/);
+  assert.match(run("inspector()"), /data-act="resend"/);
+  assert.doesNotMatch(inputs["#head"].innerHTML + run("inspector()"), /lightsAccess|LED en direct|Activer les LED/);
+  assert.deepEqual([calls,writes,saves], [[],[],[]]);
+});
+
+test("l’UAC remplace le bouton Autoriser, même lors d’une seconde ouverture pendant la demande", async () => {
+  const {run,modal,commands,calls,writes,saves} = lightingPromptFixture();
+  await run(`
+    window.chromaNeedsUac = true;
+    let resolveAccess, granted = reply;
+    reply = new Promise(resolve => resolveAccess = resolve);
+    init()
+  `);
+  assert.equal(modal.open, true);
+  assert.doesNotMatch(modal.innerHTML, /type="submit"|>Autoriser</);
+  run('window.trayAction("open"); window.trayAction("toggle"); requestSessionAtStartup()');
+  assert.equal(run("grants.length"), 1);
+  assert.equal(run("lightAccess || asusConsent || muted"), false);
+  run("resolveAccess(granted)");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(modal.open, false);
+  assert.equal(run("lightAccess && asusConsent && sample.cooling_control.connected"), true);
+  run('window.visibility(false); window.trayAction("profiles")');
+  assert.equal(run("grants.length"), 1);
+  assert.deepEqual([commands,calls,writes,saves], [[],[],[],[]]);
+});
+
+test("un refus Windows ou des droits partiels ferment Chroma sans nouvelle demande", async () => {
+  for (const result of ['{lights:true,tower:false}', '{lights:true,tower:true,cooling:{connected:true,elevated:false}}', 'Promise.reject(Error("Annulé"))']) {
+    const {run,modal,commands,calls,writes} = lightingPromptFixture();
+    await run(`window.chromaNeedsUac = true; reply = ${result}; init()`);
+    await new Promise(resolve => setImmediate(resolve));
+    run('window.trayAction("open")');
+    assert.equal(run("grants.length"), 1);
+    assert.equal(run("lightAccess || asusConsent"), false);
+    assert.equal(modal.shows, 1);
+    assert.deepEqual(commands, ["quit"]);
+    assert.deepEqual([calls,writes], [[],[]]);
+  }
+});
+
+test("un refus ou une erreur laisse la demande ouverte, Échap quitte sans réduire", async () => {
+  const {run,modal,error,approve,commands,writes} = lightingPromptFixture();
+  await run("init()");
+  run("reply = {lights:false}");
+  await approve();
+  assert.match(error.textContent, /incomplet/);
+  run('call = async () => {throw Error("Échec IPC")}');
+  await approve();
+  assert.match(error.textContent, /Échec IPC/);
+  assert.equal(modal.open, true);
+  assert.equal(run("lightAccess"), false);
+  let prevented = false;
+  modal.oncancel({preventDefault(){ prevented = true; }});
+  assert.equal(prevented, true);
+  assert.deepEqual(commands, ["quit"]);
+  assert.deepEqual(writes, []);
+});
+
+test("un démarrage masqué attend la première ouverture et les tests restent sans demande", async () => {
+  for (const mode of ["open","mini","profiles","toggle"]) {
+    const {run,modal,approve,writes} = lightingPromptFixture();
+    await run("window.trayStart = true; init()");
+    assert.equal(modal.shows, 0);
+    run(`window.trayAction("${mode}"); window.visibility(true)`);
+    assert.equal(modal.shows, 1);
+    await approve();
+    assert.equal(run("lightAccess && !muted"), true);
+    assert.deepEqual(writes, []);
+  }
+  for (const flag of ["window.chromaSmoke","window.benchmark","document.hidden"]) {
+    const {run,modal} = lightingPromptFixture();
+    run(`ready = true; ${flag} = true; requestSessionAtStartup()`);
+    assert.equal(modal.shows, 0);
+    assert.equal(run("grants.length"), 0);
+  }
 });
 
 test("l’aperçu conserve la dernière modification sans réveiller les contrôleurs", async () => {
@@ -905,7 +1083,7 @@ test("l’aperçu conserve la dernière modification sans réveiller les contrô
   assert.deepEqual(calls, []);
   assert.deepEqual(writes, []);
   const preview = run("inspector()");
-  assert.match(preview, /data-act="lightsAccess"/);
+  assert.doesNotMatch(preview, /lightsAccess|Activer les LED/);
   assert.doesNotMatch(preview, /data-act="(test|resend|report)"/);
 });
 

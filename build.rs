@@ -20,21 +20,18 @@ fn embed_ui(out_dir: &std::path::Path) {
     std::fs::write(out_dir.join("index.html"), html).expect("Intégration de l’interface");
 }
 
-fn main() {
-    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    embed_ui(&out_dir);
-    println!("cargo:rerun-if-env-changed=CHROMA_AURA_TEMPLATE");
-    let dest = out_dir.join("aura.msi");
-    let bytes = match std::env::var_os("CHROMA_AURA_TEMPLATE") {
+fn embed_package(dest: std::path::PathBuf, variable: &str, service: &str) {
+    println!("cargo:rerun-if-env-changed={variable}");
+    let bytes = match std::env::var_os(variable) {
         Some(path) => {
             let path = std::path::PathBuf::from(path);
-            assert!(path.is_absolute(), "Modèle ASUS local attendu");
+            assert!(path.is_absolute(), "Modèle MSI local attendu");
             println!("cargo:rerun-if-changed={}", path.display());
-            let bytes = std::fs::read(path).expect("Lecture du modèle ASUS");
+            let bytes = std::fs::read(path).expect("Lecture du modèle MSI");
             let text = String::from_utf8_lossy(&bytes).replace('\0', "");
             assert!(
                 bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
-                    && text.contains("RustCoreChromaAura")
+                    && text.contains(service)
                     && text.contains("S-1-0-0")
                     && !text.contains("S-1-5-21-"),
                 "Seul le modèle MSI neutre est autorisé"
@@ -44,13 +41,29 @@ fn main() {
         // A plain Cargo build stays usable without WiX or an installer.
         None => Vec::new(),
     };
-    std::fs::write(dest, bytes).expect("Intégration du modèle ASUS");
+    std::fs::write(dest, bytes).expect("Intégration du modèle MSI");
+}
+
+fn main() {
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    embed_ui(&out_dir);
+    embed_package(
+        out_dir.join("aura.msi"),
+        "CHROMA_AURA_TEMPLATE",
+        "RustCoreChromaAura",
+    );
+    embed_package(
+        out_dir.join("sensors.msi"),
+        "CHROMA_SENSORS_TEMPLATE",
+        "RustCoreChromaSensors",
+    );
     println!("cargo:rerun-if-changed=assets/Chroma.ico");
     // Explorer and Task Manager read each executable's own version resource.
     for (binary, description) in [
         ("RustCoreChroma", "RustCore Chroma"),
         ("chroma-cli", "RustCore Chroma · Ligne de commande"),
         ("ChromaAura", "RustCore Chroma · Éclairage ASUS"),
+        ("ChromaSensors", "RustCore Chroma · Sondes"),
     ] {
         winresource::WindowsResource::new()
             .set_icon("assets/Chroma.ico")

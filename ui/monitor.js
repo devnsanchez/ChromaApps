@@ -24,6 +24,7 @@
     ["gpu_memory_load", "Activité mémoire GPU", "%", "Activity"],
   ];
   const byKey = new Map(metrics.map((m) => [m[0], m]));
+  const boardKeys = new Set(["cpu_temp", "cpu_rpm", "cpu_opt_rpm", "cha1_rpm", "cha2_rpm", "cha3_rpm", "aio_rpm"]);
   const finite = Number.isFinite;
   const validTime = (stamp) => finite(stamp) && stamp > 0 && stamp < 8.64e15;
   const number = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
@@ -41,6 +42,8 @@
     lastAlertStamp,
     selectedTime = null,
     lastStamp = 0,
+    authorizing = false,
+    waitingForSample,
     refreshedBattery;
   const nodes = new Map(), cells = new Map();
   const find = (id) => nodes.get(id);
@@ -60,6 +63,7 @@
     .rcm .chart .tick,.rcm .chart .stamp,.rcm .figure{font-variant-numeric:tabular-nums}
     .rcm .chart .probe{max-width:96%;overflow:hidden;text-overflow:ellipsis}
     .rcm #rcm-current{font-size:clamp(24px,3cqi,36px);line-height:1.15;letter-spacing:-.02em}
+    .rcm #rcm-access[hidden],.rcm #rcm-auto[hidden]{display:none}
     .rcm .cell.on{box-shadow:inset 3px 0 var(--accent)}
     .rcm .cell .figure.warn::before{content:"!";display:inline-grid;place-items:center;width:16px;height:16px;border:1px solid currentColor;border-radius:50%;margin-right:5px;font:bold 11px/1 sans-serif}
     .rcm .cell .limit{max-width:100%}
@@ -274,6 +278,54 @@
       ticks: chart.querySelectorAll(".tick"), stamps: chart.querySelectorAll(".stamp"),
     };
   }
+  function needsAccess(sample) {
+    return boardKeys.has(key) && !finite(sample?.[key]) && sample?.board_access_required === true;
+  }
+  function canAuthorize(sample, api) {
+    if (api.sensorPreview?.()) return false;
+    const session = sample?.cooling_control;
+    return needsAccess(sample) && !session?.elevated && !session?.active?.length &&
+      !window.chromaSmoke && !window.coolingBusy?.() && !authorizing && sample !== waitingForSample;
+  }
+  function requestAccess(api, automatic = false) {
+    const allowed = () => {
+      const sample = api.sample();
+      return canAuthorize(sample, api) && (!automatic || sample.board_auto_available === true);
+    };
+    if (!allowed()) return;
+    const details = automatic
+      ? "<p>Windows te demandera une seule autorisation pour installer le service local <strong>RustCore Chroma - Lecture des sondes CPU</strong>. Chroma pourra ensuite lire la température CPU et les vitesses de la carte mère à chaque lancement.</p>" +
+        "<p>Le service démarre à la demande et s’arrête après 20 secondes sans demande. Il ne commande aucun ventilateur.</p>" +
+        "<p>Tu peux le supprimer dans les paramètres Windows, sous Applications installées.</p>"
+      : "<p>Windows va demander l’autorisation d’ouvrir le moteur de refroidissement pour cette session. Chroma pourra lire la température CPU et les vitesses de la carte mère.</p>" +
+        "<p>Aucune courbe ne sera appliquée. Tu peux fermer cet accès dans Refroidissement → Terminer la session.</p>";
+    api.dialog(automatic ? "Activer la lecture automatique ?" : "Autoriser la lecture des sondes ?", details,
+      automatic ? "Installer" : "Autoriser", async () => {
+        if (!allowed()) return;
+        authorizing = true;
+        try {
+          if (automatic) {
+            const setup = await api.call("sensors_setup.install", { confirm: true });
+            if (setup?.ok !== true || setup.installed !== true)
+              throw Error(setup?.message || "Installation du service de lecture non confirmée.");
+            waitingForSample = api.sample();
+            api.toast("Lecture automatique activée. En attente du prochain relevé.");
+            return;
+          }
+          const result = await api.call("cooling.connect", { confirm: true });
+          if (!result?.connected || !result.elevated) throw Error("Accès aux sondes indisponible.");
+          // Only a regular telemetry tick may append a point or trigger an alert.
+          waitingForSample = api.sample();
+          const value = result.sample?.[key];
+          api.toast(finite(value)
+            ? `${byKey.get(key)[1]} · ${fmt(value, byKey.get(key)[2])}`
+            : result.sample?.reasons?.[key] || "Accès ouvert. En attente de la première mesure.");
+        } finally {
+          authorizing = false;
+          update(api);
+        }
+      });
+  }
   function drawChart(api, data) {
     graph.data = data;
     const { rows, start, end } = data,
@@ -281,7 +333,15 @@
       [, name, unit] = byKey.get(key);
     const { low, high, available } = bounds(rows, key),
       flag = limit(key, api);
-    setText(find("current"), fmt(api.sample()?.[key], unit));
+    const sample = api.sample();
+    const access = find("access"), auto = find("auto");
+    access.hidden = !canAuthorize(sample, api);
+    auto.hidden = access.hidden || sample.board_auto_available !== true;
+    if (!access.hidden) {
+      access.classList.toggle("primary", auto.hidden);
+      setText(find("access-label"), auto.hidden ? "Autoriser la lecture" : "Pour cette session");
+    }
+    setText(find("current"), fmt(sample?.[key], unit));
     setText(find("bounds"), available
       ? `Min. ${fmt(low, unit)}   ·   Max. ${fmt(high, unit)}`
       : "");
@@ -311,8 +371,24 @@
     if (graph.dot.hidden === hasLast) graph.dot.hidden = !hasLast;
     if (hasLast) graph.dot.style.top = `${y(last[key]) / 1.6}%`;
     if (graph.empty.hidden !== available) graph.empty.hidden = available;
-    if (!available)
-      setText(graph.empty.firstElementChild, api.sample()?.reasons?.[key] || "En attente du premier relevé.");
+    if (!available) {
+      let reason = sample?.reasons?.[key] || "En attente du premier relevé.";
+      if (needsAccess(sample)) {
+        if (sample.cooling_control?.active?.length)
+          reason = "Un réglage de ventilation est actif. Libère les canaux dans Refroidissement avant de demander l’accès.";
+        else if (authorizing || sample === waitingForSample)
+          reason = "En attente du prochain relevé…";
+        else if (api.sensorPreview?.())
+          reason = "Lecture automatique indisponible. Chroma réessaie au prochain relevé. Pour ouvrir l’accès temporaire, choisis « LED et refroidissement ».";
+        else if (!auto.hidden)
+          reason = "Active la lecture automatique pour retrouver ces mesures à chaque lancement de Chroma.";
+        else if (sample.board_auto_error)
+          reason = sample.board_auto_error;
+        else if (!access.hidden)
+          reason = "Windows demande ton autorisation pour lire les sondes de la carte mère.";
+      }
+      setText(graph.empty.firstElementChild, reason);
+    }
     chart.setAttribute(
       "aria-label",
       `${name}, ${fmt(last?.[key], unit)}. ${find("bounds").textContent}. Utiliser les flèches pour parcourir les mesures.`,
@@ -325,7 +401,9 @@
       data = chartData(api),
       { rows, start, end } = data;
     if (initialChoice) {
-      const available = metrics.find(([k]) => finite(sample[k]));
+      const available = sample.board_automatic && finite(sample.cpu_temp)
+        ? byKey.get("cpu_temp")
+        : metrics.find(([k]) => finite(sample[k]));
       if (available) {
         key = available[0];
         initialChoice = false;
@@ -453,7 +531,10 @@
             <select id="rcm-metric" aria-label="Mesure à tracer">${metrics.map(([k, n, u]) => `<option value="${k}">${n} (${u})</option>`).join("")}</select>
             <div class="segments" aria-label="Plage du graphique">${[1, 5, 15, 60].map((m) => `<button data-period="${m}" class="${m === minutes ? "active" : ""}" aria-pressed="${m === minutes}">${m === 60 ? "1 h" : m + " min"}</button>`).join("")}</div>
           </div>
-          <div class="spread wrap"><strong class="metric" id="rcm-current"></strong><small id="rcm-bounds"></small></div>
+          <div class="spread wrap"><div class="row wrap"><strong class="metric" id="rcm-current"></strong>
+            <button type="button" class="primary small" id="rcm-auto" hidden>${icon("LockOpen")} Activer la lecture automatique</button>
+            <button type="button" class="primary small" id="rcm-access" hidden><span id="rcm-access-label">Autoriser la lecture</span></button>
+          </div><small id="rcm-bounds"></small></div>
           <div class="chart" id="rcm-chart" tabindex="0" role="group" style="margin-bottom:20px"></div>
         </section>
         <div class="side stack">
@@ -508,6 +589,8 @@
       update(api);
     };
     find("metric").onchange = (e) => choose(e.target.value);
+    find("auto").onclick = () => requestAccess(api, true);
+    find("access").onclick = () => requestAccess(api);
     find("export").onclick = () => exportCsv(api);
     find("refresh").onclick = async (e) => {
       let button = e.currentTarget;

@@ -237,10 +237,24 @@ fn run() -> Result<()> {
     })));
     let proxy = event_loop.create_proxy();
     let dir = base.clone();
-    let access = desktop_access::Permissions::default();
+    let sensors_ready = !smoke && !bench && chroma::cooling::automatic_ready();
+    let access = Arc::new(desktop_access::Permissions::new(sensors_ready));
+    // The Windows prompt replaces the in-app prompt, never both. This only
+    // inspects the current token and does not change the WebView's privileges.
+    let needs_uac = !smoke && unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } == 0;
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(HTML)
         .with_background_color((17, 20, 25, 255))
+        .with_initialization_script(if sensors_ready {
+            "window.chromaSensorsReady=true;"
+        } else {
+            "window.chromaSensorsReady=false;"
+        })
+        .with_initialization_script(if needs_uac {
+            "window.chromaNeedsUac=true;"
+        } else {
+            "window.chromaNeedsUac=false;"
+        })
         .with_initialization_script(if bench {
             "window.chromaSmoke=true;window.benchmark=true;"
         } else if smoke {
@@ -288,6 +302,7 @@ fn run() -> Result<()> {
             }
             let p = proxy.clone();
             let root = dir.clone();
+            let access = Arc::clone(&access);
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(|| {
                     if smoke
@@ -295,10 +310,24 @@ fn run() -> Result<()> {
                     {
                         anyhow::bail!("Commande thermique désactivée pendant les tests.");
                     }
-                    if !smoke
+                    if msg["action"] == "access.session" {
+                        let mut granted = access.open_session(|| {
+                            chroma::dispatch(
+                                &root,
+                                &json!({"action":"cooling.connect","confirm":true}),
+                                true,
+                            )
+                        })?;
+                        granted["asus"] = chroma::lease::run(&json!({"action":"direct.status"}))?;
+                        Ok(granted)
+                    } else if !smoke
                         && matches!(
                             msg["action"].as_str(),
-                            Some("aura_setup.status" | "aura_setup.install")
+                            Some(
+                                "aura_setup.status"
+                                    | "aura_setup.install"
+                                    | "sensors_setup.install"
+                            )
                         )
                     {
                         chroma::lease::setup::from_desktop(&msg)

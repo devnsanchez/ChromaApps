@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     ptr::null,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use windows::{
@@ -22,11 +23,7 @@ const BOARD: &str = "ROG STRIX B550-F GAMING";
 pub(super) struct AccessDenied(&'static str);
 impl std::fmt::Display for AccessDenied {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            out,
-            "Windows refuse l’accès à {} (0x80070005). Vérifie les droits du moteur de refroidissement et le service ASUS.",
-            self.0
-        )
+        write!(out, "Windows refuse l’accès à {} (0x80070005).", self.0)
     }
 }
 impl std::error::Error for AccessDenied {}
@@ -314,6 +311,36 @@ fn cpu_reading(manager: &Object) -> Result<f64> {
     cpu_temp(u32::try_from(&v)?).context("Température processeur ASUS invalide.")
 }
 
+// A denied DCOM activation is common under a standard token. Avoid hammering
+// both services every three seconds, but recover after a permission change.
+// The explicitly authorised worker runs in its own process with a fresh cache.
+#[derive(Default)]
+struct Retry(Mutex<Option<(Instant, String)>>);
+
+impl Retry {
+    fn read(&self, now: Instant, read: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        let mut denied = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((retry_at, reason)) = denied.as_ref()
+            && now < *retry_at
+        {
+            bail!("{reason}");
+        }
+        let result = read();
+        *denied = match &result {
+            Err(error) if error.is::<AccessDenied>() => {
+                Some((now + Duration::from_secs(60), error.to_string()))
+            }
+            _ => None,
+        };
+        result
+    }
+}
+
+pub(super) fn sample_with_retry() -> Result<Value> {
+    static RETRY: Retry = Retry(Mutex::new(None));
+    RETRY.read(Instant::now(), sample)
+}
+
 pub(super) fn sample() -> Result<Value> {
     let _apartment = Apartment::new()?;
     let mut out = json!({});
@@ -322,7 +349,17 @@ pub(super) fn sample() -> Result<Value> {
         match cpu_fallback() {
             Ok(temp) => out["cpu_temp"] = json!(temp),
             Err(error) => {
-                result?;
+                if let Err(primary) = result {
+                    // Keep the access-denied type even if only the second
+                    // service was blocked. The next attempt must try both.
+                    let message = format!("{primary} {error}");
+                    let cause = if error.is::<AccessDenied>() {
+                        error
+                    } else {
+                        primary
+                    };
+                    return Err(cause.context(message));
+                }
                 let message = format!("Température CPU absente dans AXSP. {error:#}");
                 if out == json!({}) {
                     return Err(error.context("Température CPU absente dans AXSP."));
@@ -901,6 +938,25 @@ pub(super) fn probe() -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_denial_expires_and_never_caches_a_measurement() {
+        let retry = Retry::default();
+        let start = Instant::now();
+        let denied = || Err(AccessDenied("asComSvc").into());
+        assert!(retry.read(start, denied).is_err());
+        let held = retry.read(start + Duration::from_secs(59), || {
+            panic!("DCOM retried too soon")
+        });
+        assert!(held.unwrap_err().to_string().contains("0x80070005"));
+        let next = start + Duration::from_secs(60);
+        for temp in [42, 44] {
+            let v = retry.read(next, || Ok(json!({"cpu_temp":temp}))).unwrap();
+            assert_eq!(v["cpu_temp"], temp);
+        }
+        assert!(retry.read(next, || bail!("Service en transition")).is_err());
+        assert!(retry.read(next, || Ok(json!({"cpu_temp":50}))).is_ok());
+    }
 
     #[test]
     fn measured_signal_respects_calibrated_scale() {

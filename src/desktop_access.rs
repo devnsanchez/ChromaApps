@@ -7,25 +7,62 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 const LIGHTS: u8 = 1;
 const TOWER: u8 = 2;
+const OPENING: u8 = 4;
 
 #[derive(Default)]
-pub struct Permissions(AtomicU8);
+pub struct Permissions {
+    rights: AtomicU8,
+    manual_session: bool,
+}
 
 impl Permissions {
+    pub fn new(manual_session: bool) -> Self {
+        Self {
+            manual_session,
+            ..Default::default()
+        }
+    }
+
+    /// With the reader installed only an explicit request opens a session.
+    /// Grant both capabilities together, after the worker has answered.
+    pub fn open_session(&self, connect: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        self.rights
+            .compare_exchange(0, OPENING, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| anyhow::anyhow!("Accès à Chroma déjà demandé."))?;
+        let cooling = connect().and_then(|cooling| {
+            ensure!(
+                cooling["connected"] == true && cooling["elevated"] == true,
+                "Windows n’a pas accordé les droits demandés."
+            );
+            Ok(cooling)
+        });
+        if self.manual_session && cooling.is_err() {
+            self.rights.store(0, Ordering::SeqCst);
+        }
+        let cooling = cooling?;
+        self.rights.store(LIGHTS | TOWER, Ordering::SeqCst);
+        Ok(json!({"lights":true, "tower":true, "cooling":cooling}))
+    }
+
     pub fn check(&self, msg: &mut Value, smoke: bool) -> Result<Option<Value>> {
         let action = msg["action"].as_str().unwrap_or_default();
-        let rights = self.0.load(Ordering::SeqCst);
+        let rights = self.rights.load(Ordering::SeqCst);
         match action {
-            "access.lights" | "access.tower" => {
+            "access.session" => {
+                ensure!(
+                    !smoke && msg["confirm"] == true && rights == 0,
+                    "Ouverture de session refusée."
+                );
+            }
+            "access.tower" => {
                 ensure!(!smoke && msg["confirm"] == true, "Accord explicite requis.");
-                let next = match (action, msg["enabled"].as_bool()) {
-                    ("access.lights", Some(true)) => rights | LIGHTS,
-                    ("access.lights", Some(false)) => 0,
-                    ("access.tower", Some(true)) if rights & LIGHTS != 0 => rights | TOWER,
-                    ("access.tower", Some(false)) => rights & !TOWER,
-                    _ => bail!("Active d’abord les envois lumineux."),
+                ensure!(rights & LIGHTS != 0, "Ouvre d’abord la session Chroma.");
+                let next = match msg["enabled"].as_bool() {
+                    Some(true) => rights | TOWER,
+                    Some(false) => rights & !TOWER,
+                    None => bail!("État de l’accès ASUS manquant."),
                 };
-                self.0.store(next, Ordering::SeqCst);
+                self.rights.store(next, Ordering::SeqCst);
                 return Ok(Some(
                     json!({"lights":next & LIGHTS != 0, "tower":next & TOWER != 0}),
                 ));
@@ -35,6 +72,12 @@ impl Permissions {
             }
             "direct.start" | "direct.keep" => {
                 ensure!(rights & TOWER != 0, "Suspension ASUS non autorisée.");
+            }
+            "cooling.connect" | "cam_direct.start" => {
+                ensure!(
+                    !smoke && rights & LIGHTS != 0,
+                    "Choisis « LED et refroidissement » pour autoriser les commandes."
+                );
             }
             "cooling.apply" | "cooling.kraken_apply" | "cooling.kraken_full" => {
                 ensure!(
@@ -56,7 +99,7 @@ impl Permissions {
 mod tests {
     use super::*;
     #[test]
-    fn rights_start_empty_and_lights_never_imply_asus() {
+    fn one_session_grants_lights_and_asus_only_after_the_worker_answers() {
         let p = Permissions::default();
         let run = |action, enabled| {
             p.check(
@@ -67,18 +110,72 @@ mod tests {
         assert!(run("rgb.live", true).is_err());
         assert!(run("access.tower", true).is_err());
         assert!(run("direct.stop", true).is_ok());
-        run("access.lights", true).unwrap();
+        assert!(run("cooling.connect", true).is_err());
+        assert!(run("access.session", true).unwrap().is_none());
+        let result = p
+            .open_session(|| {
+                assert!(run("rgb.live", true).is_err());
+                assert!(p.open_session(|| panic!("double demande")).is_err());
+                Ok(json!({"connected":true,"elevated":true}))
+            })
+            .unwrap();
+        assert_eq!(result["lights"], true);
+        assert_eq!(result["tower"], true);
+        assert!(run("access.session", true).is_err());
         assert!(run("rgb.live", true).is_ok());
+        assert!(run("direct.start", true).is_ok());
+        run("access.tower", false).unwrap();
         assert!(run("direct.start", true).is_err());
         run("access.tower", true).unwrap();
         assert!(run("direct.start", true).is_ok());
-        run("access.lights", false).unwrap();
-        assert!(run("direct.start", true).is_err());
-        assert!(run("rgb.live", true).is_err());
+    }
+    #[test]
+    fn monitoring_allows_manual_retry_without_granting_rights_on_cancel() {
+        let p = Permissions::new(true);
+        assert!(p.open_session(|| bail!("Annulé")).is_err());
+        assert!(p.check(&mut json!({"action":"rgb.live"}), false).is_err());
+        assert!(p.open_session(|| Ok(json!({"connected":false}))).is_err());
+        p.open_session(|| {
+            assert!(p.open_session(|| panic!("double demande")).is_err());
+            Ok(json!({"connected":true,"elevated":true}))
+        })
+        .unwrap();
+        assert!(p.open_session(|| panic!("session active")).is_err());
+    }
+    #[test]
+    fn refusal_and_smoke_tests_never_authorize_or_repeat_the_request() {
+        let p = Permissions::default();
         assert!(
-            p.check(&mut json!({"action":"access.lights","enabled":true}), false)
+            p.check(&mut json!({"action":"access.session","confirm":true}), true)
                 .is_err()
         );
+        assert!(
+            p.check(&mut json!({"action":"access.session"}), false)
+                .is_err()
+        );
+        assert!(
+            p.open_session(|| Ok(json!({"connected":true,"elevated":false})))
+                .is_err()
+        );
+        assert!(
+            p.open_session(|| panic!("nouvelle demande Windows"))
+                .is_err()
+        );
+        for action in [
+            "rgb.live",
+            "direct.start",
+            "access.tower",
+            "cam_direct.start",
+            "cooling.connect",
+        ] {
+            assert!(
+                p.check(
+                    &mut json!({"action":action,"enabled":true,"confirm":true}),
+                    false
+                )
+                .is_err()
+            );
+        }
     }
     #[test]
     fn motor_approval_is_specific_and_not_forwarded_to_the_driver() {

@@ -21,7 +21,7 @@ function fixture() {
   });
   const run = script => vm.runInContext(script, context);
   run(source);
-  run("call = saveMock; command = send; window.busyQuit = () => send('busy');");
+  run("lightAccess = true; call = saveMock; command = send; window.busyQuit = () => send('busy');");
   return {run, commands, saves};
 }
 
@@ -37,6 +37,13 @@ test("close to tray survives a restart and does not change Windows startup", asy
   assert.deepEqual(commands, ["quit", "quit", "quit", "hide", "quit"]);
   assert.equal(run("boot"), true);
   assert.deepEqual(saves.map(s => s.closeToTray), [false, true]);
+});
+
+test("fermer pendant la demande d’accès quitte même si la réduction est activée", async () => {
+  const {run, commands, saves} = fixture();
+  await run("lightAccess = false; S.closeToTray = true; window.requestClose()");
+  assert.deepEqual(commands, ["quit"]);
+  assert.deepEqual(saves, []);
 });
 
 test("failed save rolls back and a busy writer prevents quitting", async () => {

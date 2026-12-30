@@ -20,6 +20,7 @@ if ($Wix) {
 }
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousTemplate = $env:CHROMA_AURA_TEMPLATE
+$previousSensorsTemplate = $env:CHROMA_SENSORS_TEMPLATE
 Push-Location -LiteralPath $root
 try {
     # Cargo sépare les arguments encodés par ASCII 31, y compris si le chemin
@@ -42,15 +43,17 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     # Le relais doit être construit sans modèle hérité avant de l'incorporer à Chroma.
     $env:CHROMA_AURA_TEMPLATE = $null
+    $env:CHROMA_SENSORS_TEMPLATE = $null
     $build = @('build', '--release', '--locked', '--target', $triple, '--target-dir', $target)
-    & cargo @build --bin ChromaAura
-    if ($LASTEXITCODE -ne 0) { throw "Échec de compilation du relais ASUS ($LASTEXITCODE)." }
+    & cargo @build --bin ChromaAura --bin ChromaSensors
+    if ($LASTEXITCODE -ne 0) { throw "Échec de compilation des composants Windows ($LASTEXITCODE)." }
     $bin = Join-Path $target "$triple\release"
     $env:CHROMA_AURA_TEMPLATE = & (Join-Path $root 'scripts\Build-AuraTemplate.ps1') -Bin $bin -Wix $Wix
+    $env:CHROMA_SENSORS_TEMPLATE = & (Join-Path $root 'scripts\Build-SensorsTemplate.ps1') -Bin $bin -Wix $Wix
     & cargo @build --bin RustCoreChroma --bin chroma-cli
     if ($LASTEXITCODE -ne 0) { throw "Échec de compilation de Chroma ($LASTEXITCODE)." }
     if ($env:GITHUB_ACTIONS -eq 'true') {
-        & cargo test --release --locked --target $triple --target-dir $target --lib --bin RustCoreChroma -- razer:: inventory:: update:: cooling::tests:: cooling::kraken::onboard::tests:: desktop_access::
+        & cargo test --release --locked --target $triple --target-dir $target --lib --bin RustCoreChroma --bin ChromaSensors -- razer:: inventory:: update:: cooling::tests:: cooling::sensors:: lease::setup:: cooling::kraken::onboard::tests:: desktop_access::
         if ($LASTEXITCODE -ne 0) { throw "Échec des tests sans matériel ($LASTEXITCODE)." }
     }
     & (Join-Path $root 'scripts\Assert-CleanPayload.ps1') -Dist $bin
@@ -60,6 +63,7 @@ try {
     }
 } finally {
     $env:CHROMA_AURA_TEMPLATE = $previousTemplate
+    $env:CHROMA_SENSORS_TEMPLATE = $previousSensorsTemplate
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     Pop-Location
 }

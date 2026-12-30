@@ -14,10 +14,16 @@ use windows_sys::Win32::{
 mod msi;
 
 const TEMPLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/aura.msi"));
+const SENSORS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sensors.msi"));
+const INSTALL_SENSORS: &str = "sensors_setup.install";
 const VERSION: &str = "1.0.1";
 const FILE: &str = "RustCoreChroma-AccesASUS.msi";
 const INSTALL: &str = "aura_setup.install";
 static INSTALLER: Mutex<()> = Mutex::new(());
+
+pub(crate) fn sensors_bundled() -> bool {
+    !SENSORS.is_empty()
+}
 
 fn compatible() -> bool {
     let Ok(svc) = Service::open(Target::Asus, SERVICE_QUERY_CONFIG) else {
@@ -57,6 +63,7 @@ fn status_for(
     let message = match access {
         Ok(Access::Relay) => "Accès ASUS installé et vérifié.",
         Ok(Access::Direct) => "Accès direct déjà autorisé.",
+        Ok(Access::Session) => "Accès ASUS autorisé pour cette session.",
         Err(_) => "Le relais ASUS existe peut-être déjà. Vérifie ses autorisations.",
         _ if !available => "Cette compilation ne contient pas le composant ASUS.",
         _ if !eligible => "Carte ou service d’éclairage ASUS compatible non détecté.",
@@ -180,11 +187,51 @@ fn install() -> Result<Value> {
         .prefix("Chroma-ASUS-")
         .tempdir_in(folder()?)?;
     let file = temp.path().join(FILE);
-    let _verified_file = msi::prepare(&file)?;
+    let _verified_file = msi::prepare(&file, msi::Package::Aura)?;
     let code = launch(&file)?;
     // Closing msiexec successfully is not proof of usable service rights.
     let verified = matches!(broker::open(), Ok(Some(_)));
     Ok(result(code, verified))
+}
+
+fn install_sensors() -> Result<Value> {
+    use crate::cooling;
+    let _exclusive = INSTALLER
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("Installation déjà en cours."))?;
+    ensure!(
+        sensors_bundled() && cooling::automatic_supported(),
+        "Lecture automatique indisponible sur cette carte mère."
+    );
+    ensure!(
+        !cooling::controlling() && crate::WRITES.load(Ordering::SeqCst) == 0,
+        "Une commande matérielle est en cours."
+    );
+    if cooling::sensors::installed()? {
+        return Ok(
+            json!({"ok":true,"installed":true,"message":"Lecture automatique déjà installée."}),
+        );
+    }
+    let _active = crate::Active::new();
+    let temp = tempfile::Builder::new()
+        .prefix("Chroma-Sondes-")
+        .tempdir_in(folder()?)?;
+    let file = temp.path().join("RustCoreChroma-SondesCPU.msi");
+    let _verified_file = msi::prepare(&file, msi::Package::Sensors)?;
+    let code = launch(&file)?;
+    let installed = cooling::sensors::installed()?;
+    let ok = matches!(code, ERROR_SUCCESS | ERROR_SUCCESS_REBOOT_REQUIRED) && installed;
+    let message = match code {
+        _ if ok => "Service de sondes installé. En attente du prochain relevé.".to_owned(),
+        ERROR_INSTALL_USEREXIT | ERROR_CANCELLED => "Installation annulée.".to_owned(),
+        ERROR_SUCCESS_REBOOT_REQUIRED => {
+            "Redémarre Windows pour terminer l’installation des sondes.".to_owned()
+        }
+        ERROR_SUCCESS => "Impossible de vérifier le service de sondes.".to_owned(),
+        ERROR_INSTALL_ALREADY_RUNNING => "Une autre installation est en cours.".to_owned(),
+        _ => format!("Échec de l’installation des sondes (Windows Installer {code})."),
+    };
+    Ok(json!({"ok":ok,"installed":installed,"message":message}))
 }
 
 pub fn from_desktop(req: &Value) -> Result<Value> {
@@ -196,6 +243,7 @@ pub fn from_desktop(req: &Value) -> Result<Value> {
     );
     match req["action"].as_str() {
         Some("aura_setup.status") => Ok(status()),
+        Some(INSTALL_SENSORS) if req["confirm"] == true && !cfg!(test) => install_sensors(),
         Some(INSTALL) if req["confirm"] == true => Ok(install().unwrap_or_else(
             |e| json!({"ok":false,"installed":false,"cancelled":false,"message":e.to_string()}),
         )),
@@ -234,6 +282,10 @@ mod tests {
     #[test]
     fn no_unconfirmed_or_custom_setup_or_non_gui_route() {
         for req in [
+            json!({"action":INSTALL_SENSORS}),
+            json!({"action":INSTALL_SENSORS,"confirm":false}),
+            json!({"action":INSTALL_SENSORS,"confirm":true,"path":"other.msi"}),
+            json!({"action":INSTALL_SENSORS,"confirm":true,"service":"other"}),
             json!({"action":INSTALL}),
             json!({"action":INSTALL,"confirm":false}),
             json!({"action":INSTALL,"confirm":true,"path":"other.msi"}),
@@ -242,6 +294,14 @@ mod tests {
             assert!(from_desktop(&req).is_err());
         }
         for gui in [true, false] {
+            assert!(
+                crate::dispatch(
+                    Path::new("."),
+                    &json!({"action":INSTALL_SENSORS,"confirm":true}),
+                    gui
+                )
+                .is_err()
+            );
             assert!(
                 crate::dispatch(
                     Path::new("."),

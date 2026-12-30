@@ -1,28 +1,17 @@
+#requires -Version 7.0
+# Point d'entrée historique, même installateur que la distribution GitHub.
 [CmdletBinding()]
 param(
-    [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string]$Version = '0.3.9',
+    [string]$Version,
     [string]$Dist = (Join-Path $PSScriptRoot '..\dist'),
-    [string]$Wix = (Join-Path $PSScriptRoot '..\..\RustApps\target\wix\tools\net6.0\any\wix.dll')
+    [string]$Wix
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$Dist = (Resolve-Path -LiteralPath $Dist).Path
-& (Join-Path $PSScriptRoot 'Assert-CleanPayload.ps1') -Dist $Dist
-$msi = Join-Path $Dist "RustCoreChroma-$Version-x64.msi"
-$options = @('build', (Join-Path $PSScriptRoot 'Chroma.wxs'), '-arch', 'x64',
-             '-d', "Version=$Version", '-d', "Root=$root", '-d', "Dist=$Dist",
-             '-pdbtype', 'none', '-o', $msi)
-if (Test-Path -LiteralPath $Wix -PathType Leaf) {
-    & dotnet $Wix @options
-} elseif (Get-Command wix.exe -ErrorAction SilentlyContinue) {
-    $Wix = (Get-Command wix.exe -CommandType Application).Source
-    & $Wix @options
-} else {
-    throw 'WiX Toolset 5 introuvable. Indiquer le chemin de wix.dll avec -Wix.'
-}
-if ($LASTEXITCODE -ne 0) { throw "Echec de WiX ($LASTEXITCODE)" }
-& (Join-Path $PSScriptRoot 'Assert-Installer.ps1') -Installer $msi -Dist $Dist -Version $Version -Wix $Wix
-$hash = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $([IO.Path]::GetFileName($msi))" | Set-Content -LiteralPath "$msi.sha256" -Encoding ascii
-[PSCustomObject]@{Installer=$msi; SHA256=$hash; Bytes=(Get-Item -LiteralPath $msi).Length}
+$current = (Select-String -Path "$root\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+if ($Version -and $Version -cne $current) { throw 'Version différente du manifeste Chroma.' }
+& "$root\tools\Build-Installer.ps1" -Wix $Wix -Dist $Dist -Output $Dist | Out-Host
+$exe = Join-Path $Dist "RustPilot-chroma-$current-windows-x64-setup.exe"
+$hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  $([IO.Path]::GetFileName($exe))" | Set-Content -LiteralPath "$exe.sha256" -Encoding ascii
+[PSCustomObject]@{Installer=$exe; SHA256=$hash; Bytes=(Get-Item -LiteralPath $exe).Length}

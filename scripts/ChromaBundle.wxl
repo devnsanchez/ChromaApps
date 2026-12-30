@@ -1,0 +1,66 @@
+<WixLocalization Culture="fr-fr" Language="1036" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="Installation de [WixBundleName]" />
+  <String Id="Title" Value="[WixBundleName]&#xA;et service de lecture des sondes CPU" />
+  <String Id="CheckingForUpdatesLabel" Value="Recherche de mises à jour…" />
+  <String Id="UpdateButton" Value="Installer la version [WixStdBAUpdateAvailable]" />
+  <String Id="InstallHeader" Value="Bienvenue" />
+  <String Id="InstallMessage" Value="Chroma sera installé pour votre compte et le lecteur des sondes CPU pour cet ordinateur." />
+  <String Id="InstallMessageOptions" Value="Installez Chroma et le lecteur des sondes CPU." />
+  <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
+  <String Id="ConfirmCancelMessage" Value="Voulez-vous annuler l’opération en cours ?" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Version précédente" />
+  <String Id="HelpHeader" Value="Aide à l’installation" />
+  <String Id="HelpText" Value="/install, /repair ou /uninstall pour installer, réparer ou désinstaller.&#xA;/layout [dossier] pour copier les fichiers.&#xA;/passive pour afficher la progression ou /quiet pour masquer l’interface.&#xA;/norestart pour empêcher le redémarrage.&#xA;/log fichier.txt pour choisir le journal." />
+  <String Id="HelpCloseButton" Value="Fermer" />
+  <String Id="InstallLicenseLinkText" Value="&lt;a href=&quot;#&quot;&gt;Licence de [WixBundleName]&lt;/a&gt;" />
+  <String Id="InstallAcceptCheckbox" Value="J’accepte les conditions de la licence" />
+  <String Id="InstallOptionsButton" Value="Options" />
+  <String Id="InstallInstallButton" Value="Installer" />
+  <String Id="InstallCancelButton" Value="Annuler" />
+  <String Id="OptionsHeader" Value="Options d’installation" />
+  <String Id="OptionsLocationLabel" Value="Dossier" />
+  <String Id="OptionsBrowseButton" Value="Parcourir" />
+  <String Id="OptionsOkButton" Value="Valider" />
+  <String Id="OptionsCancelButton" Value="Annuler" />
+  <String Id="ProgressHeader" Value="Opération en cours" />
+  <String Id="ProgressLabel" Value="Composant" />
+  <String Id="OverallProgressPackageText" Value="Préparation…" />
+  <String Id="ProgressCancelButton" Value="Annuler" />
+  <String Id="ModifyHeader" Value="Modifier l’installation" />
+  <String Id="ModifyRepairButton" Value="Réparer" />
+  <String Id="ModifyUninstallButton" Value="Désinstaller" />
+  <String Id="ModifyCancelButton" Value="Annuler" />
+  <String Id="SuccessHeader" Value="Opération terminée" />
+  <String Id="SuccessCacheHeader" Value="Fichiers prêts" />
+  <String Id="SuccessInstallHeader" Value="Installation terminée" />
+  <String Id="SuccessLayoutHeader" Value="Copie terminée" />
+  <String Id="SuccessModifyHeader" Value="Modification terminée" />
+  <String Id="SuccessRepairHeader" Value="Réparation terminée" />
+  <String Id="SuccessUninstallHeader" Value="Désinstallation terminée" />
+  <String Id="SuccessUnsafeUninstallHeader" Value="Désinstallation terminée" />
+  <String Id="SuccessLaunchButton" Value="Ouvrir" />
+  <String Id="SuccessRestartText" Value="Redémarrez votre ordinateur pour terminer l’installation." />
+  <String Id="SuccessUninstallRestartText" Value="Redémarrez votre ordinateur pour terminer la désinstallation." />
+  <String Id="SuccessRestartButton" Value="Redémarrer" />
+  <String Id="SuccessCloseButton" Value="Fermer" />
+  <String Id="FailureHeader" Value="Échec de l’opération" />
+  <String Id="FailureCacheHeader" Value="Échec de la préparation" />
+  <String Id="FailureInstallHeader" Value="Échec de l’installation" />
+  <String Id="FailureLayoutHeader" Value="Échec de la copie" />
+  <String Id="FailureModifyHeader" Value="Échec de la modification" />
+  <String Id="FailureRepairHeader" Value="Échec de la réparation" />
+  <String Id="FailureUninstallHeader" Value="Échec de la désinstallation" />
+  <String Id="FailureUnsafeUninstallHeader" Value="Échec de la désinstallation" />
+  <String Id="FailureHyperlinkLogText" Value="Consultez le &lt;a href=&quot;#&quot;&gt;journal&lt;/a&gt; pour identifier la cause avant de réessayer." />
+  <String Id="FailureRestartText" Value="Redémarrez votre ordinateur pour restaurer la version précédente." />
+  <String Id="FailureRestartButton" Value="Redémarrer" />
+  <String Id="FailureCloseButton" Value="Fermer" />
+  <String Id="FilesInUseTitle" Value="Fichiers en cours d’utilisation" />
+  <String Id="FilesInUseLabel" Value="Les applications suivantes utilisent encore les fichiers à remplacer." />
+  <String Id="FilesInUseNetfxCloseRadioButton" Value="Fermer ces applications." />
+  <String Id="FilesInUseCloseRadioButton" Value="Fermer ces applications et tenter de les rouvrir." />
+  <String Id="FilesInUseDontCloseRadioButton" Value="Les laisser ouvertes. Un redémarrage sera nécessaire." />
+  <String Id="FilesInUseRetryButton" Value="Réessayer" />
+  <String Id="FilesInUseIgnoreButton" Value="Ignorer" />
+  <String Id="FilesInUseExitButton" Value="Quitter" />
+</WixLocalization>

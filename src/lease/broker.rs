@@ -58,7 +58,7 @@ fn matches_installation(
         ))
 }
 
-pub(super) fn config_string(buf: &[usize], field: *const u16) -> Option<String> {
+pub(crate) fn config_string(buf: &[usize], field: *const u16) -> Option<String> {
     let offset = (field as usize).checked_sub(buf.as_ptr() as usize)?;
     if offset >= size_of_val(buf) || !offset.is_multiple_of(2) {
         return None;
