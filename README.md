@@ -1,5 +1,9 @@
 # <img src="assets/brand.svg" width="40" height="40" alt="" align="absmiddle"> RustCore Chroma
 
+<!-- rustapps-community -->
+[English](README.en.md) · [Site officiel](https://devnsanchez.github.io/RustApps/#RustCore-Chroma) · [Discussions](https://github.com/devnsanchez/RustApps/discussions) · [Signaler un bug](https://github.com/devnsanchez/RustCore-Chroma/issues/new?template=bug.md) · [Contribuer](CONTRIBUTING.md)
+<!-- /rustapps-community -->
+
 RustCore Chroma permet de **régler l’éclairage du PC et de suivre son refroidissement** sous Windows 11 x64. Choisis une couleur par zone ou synchronise plusieurs appareils. Les commandes de ventilation et de pompe dépendent du contrôleur et des sondes reconnus.
 
 [Première scène](#première-scène) · [Mesures](#suivre-les-mesures) · [Refroidissement](#piloter-le-refroidissement) · [Installation](#installation)
