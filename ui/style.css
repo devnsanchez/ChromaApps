@@ -15,6 +15,12 @@
   --focus: #c8e5ff;
   --green: #79dcb1;
   --amber: #ffd180;
+  --chroma: #c2a4ff;
+  --stage: #0c0f17;
+  --stage-light: #22273a;
+  --shadow: #06081638;
+  --lip: #fff1;
+  --glass: linear-gradient(165deg, #cbd9ff08, transparent 50%);
   --soft: color-mix(in srgb, var(--accent) 12%, var(--panel));
   --mono: "Cascadia Mono", Consolas, monospace;
   --r: 10px;
@@ -33,6 +39,19 @@
   --focus: #114574;
   --green: #116e50;
   --amber: #824800;
+  --chroma: #6639a7;
+  --stage: #e6ebf4;
+  --stage-light: #fff;
+  --shadow: #18395b12;
+  --lip: #fffc;
+  --glass: linear-gradient(165deg, #fff, transparent 62%);
+}
+/* Chroma's controls use the product accent. The LED colours belong to the scene. */
+body {
+  --accent: var(--chroma);
+  --soft: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  --rim: color-mix(in srgb, var(--accent) 28%, var(--line));
+  --sheen: inset 0 1px var(--lip);
 }
 ::selection {
   background: var(--accent);
@@ -40,7 +59,7 @@
 }
 body {
   margin: 0;
-  background: var(--bg);
+  background: radial-gradient(ellipse at 70% 0%, color-mix(in srgb, var(--chroma) 6%, transparent), transparent 60%), var(--bg);
   color: var(--text);
   font:
     14px/20px "Segoe UI Variable Text",
@@ -75,6 +94,7 @@ button,
   transition:
     background-color 120ms,
     border-color 120ms,
+    box-shadow 120ms,
     color 120ms;
   white-space: nowrap;
 }
@@ -97,10 +117,11 @@ input:disabled {
 }
 .primary,
 .primary:hover:not(:disabled) {
-  background: var(--accent);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 90%, var(--text)), var(--accent));
   color: var(--on);
   border-color: transparent;
   font-weight: 600;
+  box-shadow: var(--sheen), 0 3px 14px var(--shadow);
 }
 .primary:hover {
   filter: brightness(1.05);
@@ -247,7 +268,7 @@ p {
   flex: none;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
+  background: radial-gradient(ellipse 180% 28% at 0 0, var(--soft), transparent), var(--panel);
   border-right: 1px solid var(--line);
   padding: 0 12px;
   overflow: auto;
@@ -261,26 +282,45 @@ p {
   flex-shrink: 0;
 }
 .brand svg {
-  height: 43px;
-  width: 43px;
+  height: 46px;
+  width: 46px;
   flex-shrink: 0;
+  filter: drop-shadow(0 3px 12px #9664ec38);
 }
 .brand div {
   font-weight: 550;
   line-height: 1.1;
-  letter-spacing: 0.02em;
-  font-size: 13px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  font-size: 10px;
   color: var(--muted);
 }
 .brand b {
   display: block;
   color: var(--text);
-  font-size: 21px;
+  font-size: 23px;
+  font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  text-transform: none;
+  font-weight: 650;
   letter-spacing: -0.03em;
 }
 nav {
   display: grid;
   gap: 4px;
+}
+@media (min-width: 1181px) and (min-height: 690px) {
+  nav::before {
+    content: attr(aria-label);
+    color: var(--muted);
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 8px 12px;
+  }
+  nav button {
+    min-height: 44px;
+  }
 }
 nav button {
   background: transparent;
@@ -302,6 +342,13 @@ nav button.active:hover:not(:disabled),
   background: var(--soft);
   color: var(--text);
   font-weight: 600;
+}
+nav button.active .icon,
+.segments button.active .icon {
+  color: var(--accent);
+}
+nav button.active {
+  box-shadow: inset 0 0 0 1px var(--rim), var(--sheen);
 }
 nav button.active::before,
 .segments button.active::before,
@@ -350,12 +397,15 @@ nav button.active::before,
   border-radius: 50%;
   background: var(--green);
   flex: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 10%, transparent);
 }
 .dot.amber {
   background: var(--amber);
+  box-shadow: none;
 }
 .dot.preview {
   background: var(--accent);
+  box-shadow: none;
 }
 #space {
   flex: 1;
@@ -374,6 +424,27 @@ nav button.active::before,
 #head select {
   font-weight: 550;
   max-width: 175px;
+  padding-left: 35px;
+  min-width: 115px;
+  border-color: var(--line);
+  background-color: var(--panel);
+}
+.quick-profile {
+  position: relative;
+}
+.quick-profile .icon {
+  position: absolute;
+  left: 11px;
+  top: calc(50% - 8px);
+  color: var(--accent);
+  pointer-events: none;
+}
+#head [data-act="save"] {
+  min-height: 36px;
+  min-width: 36px;
+}
+#head [data-act="toggle"] .icon {
+  color: var(--accent);
 }
 #head .lead {
   color: var(--muted);
@@ -421,8 +492,8 @@ body:has(dialog[open]) #asusOffer {
 }
 #meters {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  background: var(--panel);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--glass), var(--panel);
   border-top: 1px solid var(--line);
   padding: 12px 1.4vw;
 }
@@ -436,14 +507,41 @@ body:has(dialog[open]) #asusOffer {
   padding: 1px 1.25vw;
   gap: 12px;
   position: relative;
+  color: var(--text);
+  --meter: var(--accent);
+}
+#meters button:nth-child(2) {
+  --meter: color-mix(in srgb, var(--text) 20%, #ec7fa7);
+}
+#meters button:nth-child(3) {
+  --meter: color-mix(in srgb, var(--text) 20%, #49bfdc);
+}
+#meters button:nth-child(4) {
+  --meter: var(--green);
+}
+#meters button:hover {
+  background: var(--soft);
+}
+#meters .icon, #meters .spark {
+  color: var(--meter);
+}
+#meters button > div {
+  flex: none;
 }
 #meters button + button {
   border-left: 1px solid var(--line);
 }
 #meters .icon {
-  color: var(--muted);
   width: 21px;
   height: 21px;
+}
+@media (min-width: 1120px) and (min-height: 720px) {
+  #meters .icon {
+    box-sizing: content-box;
+    padding: 9px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--meter) 9%, transparent);
+  }
 }
 #meters strong {
   display: block;
@@ -456,13 +554,17 @@ body:has(dialog[open]) #asusOffer {
 }
 #meters .spark {
   width: 38%;
+  min-width: 0;
   max-width: 115px;
   margin-left: auto;
+  overflow: visible;
 }
 .card,
 .pad,
-.plot {
-  background: var(--panel);
+.plot,
+.cc-root .cc-block {
+  background: var(--glass), var(--panel);
+  box-shadow: var(--sheen), 0 6px 18px var(--shadow);
   border-radius: var(--r);
   border: 1px solid var(--line);
   min-width: 0;
@@ -492,7 +594,7 @@ body:has(dialog[open]) #asusOffer {
 .home {
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(0, 1fr) clamp(294px, 25vw, 354px);
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 25vw, 368px);
   min-height: 100%;
 }
 .plot {
@@ -509,11 +611,15 @@ body:has(dialog[open]) #asusOffer {
 }
 .segments {
   display: flex;
-  gap: 4px;
+  gap: 2px;
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 3px;
+  border: 1px solid var(--line);
 }
 .segments button {
   font-size: 13px;
-  min-height: 36px;
+  min-height: 32px;
   border: 0;
   background: none;
   color: var(--muted);
@@ -521,42 +627,53 @@ body:has(dialog[open]) #asusOffer {
 }
 .stage {
   position: relative;
+  container-type: inline-size;
   min-height: 300px;
   flex: 1;
   overflow: hidden;
-  background: var(--bg);
+  background: radial-gradient(ellipse at 58% 58%, var(--stage-light), var(--stage) 78%);
   border-block: 1px solid var(--line);
 }
 .stage > svg {
   position: absolute;
   width: 100%;
-  height: 100%;
+  height: calc(100% - 24px);
   inset: 0;
 }
 .stage [data-device] {
   cursor: pointer;
 }
-.stage .draggable {
+.stage.moving [data-place],
+.stage.moving [data-device] {
   cursor: move;
 }
 .stage .tip {
   position: absolute;
-  bottom: 12px;
-  left: 14px;
+  bottom: 7px;
+  left: 16px;
   color: var(--muted);
-  background: var(--bg);
-  border-radius: 6px;
-  padding: 2px 6px;
   font-size: 12px;
   pointer-events: none;
 }
 .stage svg [data-device]:hover {
-  filter: brightness(1.35);
+  filter: brightness(1.18);
+}
+.stage .guide:hover path {
+  stroke: var(--accent);
+  stroke-width: 2;
+  opacity: 1;
+}
+.stage .guide:hover text {
+  fill: var(--accent);
+}
+@container (max-width: 555px) {
+  .stage .guide text { font-size: 22px; }
+  .stage .guide [data-rig-hex] { font-size: 18px; }
 }
 .zones {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
-  gap: 4px 8px;
+  gap: 8px;
   padding: 12px;
 }
 .zone-row {
@@ -565,6 +682,10 @@ body:has(dialog[open]) #asusOffer {
   min-width: 0;
   border-radius: 6px;
   padding-right: 4px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.zone-row.selected {
+  box-shadow: inset 0 0 0 1px var(--rim);
 }
 .zone-row:not(.selected):hover {
   background: var(--card);
@@ -614,16 +735,41 @@ body:has(dialog[open]) #asusOffer {
   border-radius: 50%;
   border: 1px solid #8b8b8b5c;
   flex-shrink: 0;
+  box-shadow: inset 0 1px 2px #fff4, 0 0 0 2px var(--panel);
 }
 .inspector {
   display: flex;
   flex-direction: column;
-  padding: 16px;
-  gap: 12px;
+  padding: 18px;
+  gap: 14px;
+  background: radial-gradient(ellipse 100% 52% at 50% 35%, var(--soft), transparent), var(--panel);
+}
+.inspector h2 {
+  font-size: 19px;
+  margin-top: 2px;
 }
 .inspector .cap {
   font-size: 12px;
   color: var(--muted);
+}
+.dial {
+  position: relative;
+  width: fit-content;
+  padding: 14px;
+  margin: auto;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line), 0 8px 28px var(--shadow), inset 0 2px 6px var(--shadow);
+}
+.dial::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 3px;
+  border-radius: inherit;
+  background: repeating-conic-gradient(var(--muted) 0deg .6deg, transparent .6deg 5deg);
+  mask: radial-gradient(closest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+  opacity: .8;
 }
 .wheel {
   position: relative;
@@ -632,21 +778,28 @@ body:has(dialog[open]) #asusOffer {
   aspect-ratio: 1;
   border-radius: 50%;
   margin: 0 auto;
-  background:
-    radial-gradient(circle, #fff 0%, transparent 71%),
-    conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
-  box-shadow: 0 0 0 6px var(--card);
   touch-action: none;
   cursor: crosshair;
+}
+.wheel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background:
+    radial-gradient(closest-side, #fff, transparent),
+    conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  filter: brightness(var(--value, 1));
+  box-shadow: inset 0 0 0 1px #fff3;
 }
 .wheel i {
   position: absolute;
   transform: translate(-50%, -50%);
-  height: 16px;
-  width: 16px;
+  height: 18px;
+  width: 18px;
   border-radius: 50%;
   border: 3px solid white;
-  box-shadow: 0 0 3px 1px #0009;
+  box-shadow: 0 0 0 1px #1119, 0 2px 5px #0009;
   pointer-events: none;
 }
 .swatches {
@@ -661,6 +814,7 @@ body:has(dialog[open]) #asusOffer {
   min-height: 24px;
   border: 1px solid #8885;
   padding: 0;
+  box-shadow: inset 0 2px 3px #ffffff38, 0 2px 4px var(--shadow);
 }
 .swatches button[aria-pressed="true"]:not(:focus-visible),
 .swatches button:hover:not(:focus-visible) {
@@ -674,11 +828,69 @@ body:has(dialog[open]) #asusOffer {
   min-width: 0;
   width: 100%;
 }
+.color-code {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.color-code input:is(#hex, #color) {
+  border: none;
+  min-height: 34px;
+  background: transparent;
+}
+#color {
+  cursor: pointer;
+  height: 34px;
+  padding: 5px;
+}
+#color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+#color::-webkit-color-swatch {
+  border-radius: 4px;
+  border: 1px solid #8886;
+}
+#brightnessVal {
+  color: var(--text);
+  font-weight: 600;
+}
+@media (forced-colors: none) {
+  #brightness {
+    appearance: none;
+    background: none;
+  }
+  #brightness::-webkit-slider-runnable-track {
+    height: 7px;
+    border-radius: 8px;
+    background: linear-gradient(to right, #10111a, var(--tint));
+    box-shadow: 0 0 0 1px var(--border);
+  }
+  #brightness::-webkit-slider-thumb {
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    margin-top: -4px;
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 0 0 1px #10111a80, 0 2px 5px #07091480;
+  }
+}
+.sync-line {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.sync-line button {
+  flex: none;
+}
 .inspector .bottom {
   display: grid;
   grid-template-columns: 1fr 1.1fr auto;
   gap: 5px;
-  margin-top: auto;
+  margin-top: 0;
 }
 .inspector #sync {
   overflow-wrap: anywhere;
@@ -686,6 +898,11 @@ body:has(dialog[open]) #asusOffer {
 .bottom button {
   height: 41px;
   padding-inline: 8px;
+}
+.bottom [data-act="resend"] {
+  color: var(--accent);
+  border-color: var(--rim);
+  background: var(--soft);
 }
 .line {
   height: 1px;
@@ -724,6 +941,42 @@ body:has(dialog[open]) #asusOffer {
   color: var(--accent);
   flex: none;
 }
+.profile {
+  gap: 10px;
+}
+.profile.current {
+  border-color: var(--accent);
+}
+.profile.current .spread .icon {
+  color: var(--accent);
+}
+.profile .sample {
+  position: relative;
+  height: clamp(72px, 10vh, 124px);
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(140deg, #0b0c1a08, #0b0c1a80), var(--spectrum);
+}
+.profile .sample svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #fff6;
+  stroke-width: .8;
+}
+.profile .sample div {
+  position: absolute;
+  display: flex;
+  gap: 6px;
+  bottom: 10px;
+  left: 10px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--panel);
+}
+.profile .wrap {
+  margin-top: auto;
+}
 .chooser {
   padding: 0;
   overflow: hidden;
@@ -748,7 +1001,7 @@ body:has(dialog[open]) #asusOffer {
   color: var(--accent);
 }
 dialog {
-  background: var(--panel);
+  background: var(--glass), var(--panel);
   border-radius: var(--r);
   border: 1px solid var(--border);
   padding: 24px;
@@ -758,7 +1011,7 @@ dialog {
   box-shadow: 0 30px 100px #0007;
 }
 dialog::backdrop {
-  background: #060606a8;
+  background: #090b16aa;
 }
 #dialog > form {
   display: grid;
@@ -862,12 +1115,18 @@ dialog .actions {
   display: block;
   flex: 1;
   padding: 12px 16px;
+  background: radial-gradient(ellipse at top left, var(--soft), transparent 70%);
 }
 .mini #mini .grid2 {
   gap: 7px;
 }
 .mini .box {
   padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.mini .box .icon {
+  color: var(--accent);
 }
 .mini #dialog {
   padding: 10px 14px;
@@ -886,7 +1145,7 @@ dialog .actions {
 @media (min-height: 950px) {
   .inspector {
     gap: 20px;
-    padding: 24px;
+    padding: 20px;
   }
   .wheel {
     width: 225px;
@@ -914,6 +1173,7 @@ dialog .actions {
     margin-bottom: 20px;
   }
   .zones {
+    gap: 5px;
     grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
   }
   .home {
@@ -934,10 +1194,20 @@ dialog .actions {
     grid-template-columns: minmax(0, 1fr) 270px;
   }
   .plotbar {
-    padding: 10px;
+    padding: 9px;
+  }
+  .segments button {
+    padding-inline: 9px;
   }
   .inspector {
-    padding: 14px;
+    padding: 12px;
+  }
+  .swatches {
+    gap: 4px;
+  }
+  .swatches button {
+    width: 22px;
+    min-height: 22px;
   }
   .zones {
     padding: 10px;
@@ -959,6 +1229,16 @@ dialog .actions {
     padding-right: 10px;
   }
 }
+@media (min-width: 931px) {
+  .zones:has(> :nth-child(6):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1010px), (min-width: 1181px) and (max-width: 1210px) {
+  .plotbar button[data-act="all"] span {
+    display: none;
+  }
+}
 @media (max-height: 794px) {
   #head {
     min-height: 75px;
@@ -969,6 +1249,13 @@ dialog .actions {
   }
   .inspector {
     gap: 9px;
+    padding-block: 12px;
+  }
+  .dial {
+    padding: 10px;
+  }
+  .sync-line {
+    padding-top: 6px;
   }
   .wheel {
     width: 157px;
@@ -1048,12 +1335,25 @@ dialog .actions {
   }
   .inspector {
     position: static;
-    gap: 7px;
+    gap: 6px;
     padding: 10px 12px;
   }
   .wheel {
     min-width: 128px;
     width: 132px;
+  }
+  .inspector h2 {
+    font-size: 16px;
+    margin-top: 0;
+  }
+  .dial {
+    padding: 7px;
+  }
+  .dial::before {
+    inset: 1px;
+  }
+  .stage > svg {
+    height: calc(100% - 16px);
   }
   .inspector #effect {
     min-height: 30px;
@@ -1080,8 +1380,20 @@ dialog .actions {
   }
 }
 @media (max-height: 620px) {
+  .inspector {
+    gap: 4px;
+  }
+  .sync-line {
+    padding-top: 2px;
+  }
   .stage {
-    min-height: 184px;
+    min-height: 158px;
+  }
+  .plotbar {
+    padding-block: 6px;
+  }
+  .mini #mini {
+    padding-block: 8px;
   }
 }
 @media (min-height: 681px) and (max-height: 759px) {
@@ -1098,7 +1410,9 @@ dialog .actions {
   }
 }
 .lightbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:11px 14px 0}
-.lightbar button:first-child{background:var(--soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent)}
+.lightbar button:not(.flat) {background:var(--card);border-color:var(--line)}
+.lightbar button .icon {color:var(--accent)}
+.lightbar:empty {display:none}
 .lightbar button:last-child.flat{margin-left:auto}
 .osdlevels{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;font-size:12px;color:var(--muted)}
 .osdlevels span{padding:7px 0;text-align:center;border-top:3px solid var(--line)}

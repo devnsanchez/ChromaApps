@@ -167,11 +167,13 @@ test("l’activation d’un profil est distincte de l’aperçu et du test maté
 test("les fonctions de saisie HEX et de luminosité envoient la valeur sans validation", async()=>{
   const {run,inputs,writes,idle} = fixture();
   for (const id of ["#effect","#wheel","#wheel i","#hex","#color","#brightness","#brightnessVal"])
-    inputs[id] = {setAttribute(){},style:{}};
+    inputs[id] = {setAttribute(){},style:{setProperty(key, value) { this[key] = value; }}};
   run('selection=["board"]; bindInspector()');
   inputs["#hex"].oninput({target:{value:"#FF0"}});
   assert.equal(writes.length,0);
   inputs["#hex"].oninput({target:{value:"FE0010"}});
+  assert.equal(inputs["#brightness"].style["--tint"], "#FE0010");
+  assert.equal(inputs["#wheel"].style["--value"], 254 / 255);
   assert.deepEqual(writes[0].colors,{board:"#FE0010"});
   inputs["#brightness"].value = "50";
   inputs["#brightness"].oninput();

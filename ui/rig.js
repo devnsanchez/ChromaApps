@@ -1,6 +1,12 @@
 // Original vector schematic, with separate physical RGB targets.
-function drawRig(zones, layout, tower, front = false) {
+function drawRig(zones, layout, tower, front = false, arranging = false) {
   const has = (k) => zones.includes(k);
+  const hasCase = has("board") || has("ring") || has("logo");
+  const screen = front || has("monitor");
+  // Keep the same coordinate system throughout a move and after saving it.
+  const custom = arranging || Object.keys(layout).length > 0;
+  if (tower && !hasCase)
+    return '<svg role="img" aria-label="Tour non détectée"><text x="50%" y="50%" text-anchor="middle" fill="var(--muted)">Aucune zone de la tour détectée</text></svg>';
   const a = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)).join("");
   const attr = (k) => `data-device="${k}" style="color:var(--z-${k})"`;
   const place = (name, x, y, inside) =>
@@ -10,19 +16,28 @@ function drawRig(zones, layout, tower, front = false) {
     y,
     r,
     k,
-  ) => `<g transform="translate(${x} ${y}) scale(${r / 50})" ${attr(k)}><rect x="-53" y="-53" width="106" height="106" rx="9" fill="#141620" stroke="#424451"/>
+  ) => `<g transform="translate(${x} ${y}) scale(${r / 50})" ${attr(k)}><rect x="-53" y="-53" width="106" height="106" rx="9" fill="#11141c" stroke="#424451"/>
     <circle r="49" fill="#0c0e18" stroke="#343644" stroke-width="2"/>
     ${a(9, (i) => `<path transform="rotate(${i * 40})" d="M0 -9 Q-32 -19 -20 -37 Q-8 -44 4 -42 Q-12 -21 6 -10" fill="url(#blade)" stroke="#464954" stroke-width=".5"/>`)}
-    <circle r="12" fill="#292b35" stroke="#525469"/><circle r="7" fill="#0b0c12"/>
-    <circle r="45" fill="none" stroke="currentColor" stroke-width="8" opacity=".8" filter="url(#bloom)"/>
-    <circle r="45" fill="none" stroke="currentColor" stroke-width="3"/><circle r="46" fill="none" stroke="#fff" opacity=".32"/></g>`;
+    <circle r="40" fill="currentColor" opacity=".18"/>
+    <circle r="14" fill="url(#metal)" stroke="#525469"/><circle r="10" fill="#0b0c12"/>
+    <circle r="45" fill="none" stroke="currentColor" stroke-width="11" opacity=".85" filter="url(#bloom)"/>
+    <circle r="45" fill="none" stroke="currentColor" stroke-width="5"/><circle r="45" fill="none" stroke="#fff" stroke-width="1.25" opacity=".6"/></g>`;
   const defs = `<defs>
-    <pattern id="grid" width="21" height="21" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".75" fill="#b9bbda" opacity=".19"/></pattern>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M0 3H6M3 0V6" stroke="var(--border)" opacity=".16"/></pattern>
     <pattern id="mesh" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.75" fill="#080910"/></pattern>
     <linearGradient id="frame" x1="0" x2=".9" y1="0" y2=".6"><stop stop-color="#484b59"/><stop offset=".46" stop-color="#1b1d27"/><stop offset="1" stop-color="#0e0e15"/></linearGradient>
     <linearGradient id="metal" x1="0" x2=".3" y1="0" y2="1"><stop stop-color="#5a5d6e"/><stop offset=".7" stop-color="#242531"/><stop offset="1" stop-color="#171821"/></linearGradient>
     <linearGradient id="blade"><stop stop-color="#0f1018"/><stop offset="1" stop-color="#555668"/></linearGradient>
     <linearGradient id="key" x2="0" y2="1"><stop stop-color="#373946"/><stop offset="1" stop-color="#191a25"/></linearGradient>
+    <linearGradient id="caseGlass" x2="1" y2=".6">
+      <stop stop-color="#becfff" stop-opacity=".18"/><stop offset=".37" stop-color="#abcfff" stop-opacity=".04"/>
+      <stop offset=".372" stop-color="#243546" stop-opacity=".02"/><stop offset="1" stop-color="#61719a" stop-opacity=".14"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".12" y2="1"><stop stop-color="#a1adc4"/><stop offset=".45" stop-color="#35384a"/><stop offset="1" stop-color="#697080"/></linearGradient>
+    <linearGradient id="floor" x2="0" y2="1"><stop stop-color="var(--border)" stop-opacity="0"/><stop offset=".56" stop-color="var(--border)" stop-opacity=".12"/><stop offset="1" stop-color="var(--border)" stop-opacity="0"/></linearGradient>
+    <radialGradient id="spill" r=".49"><stop stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <mask id="pool" maskContentUnits="objectBoundingBox"><rect width="1" height="1" fill="url(#spill)"/></mask>
     <filter id="bloom" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
     <filter id="halo" x="-50%" y="-60%" width="200%" height="220%"><feGaussianBlur stdDeviation="20"/></filter>
     </defs>`;
@@ -52,19 +67,21 @@ function drawRig(zones, layout, tower, front = false) {
   const keys = has("keyboard")
     ? place(
         "keyboard",
-        72,
-        366,
-        `<g ${attr("keyboard")} transform="matrix(1 0 -.19 .81 10 0)">
-    <rect x="-2" y="1" width="294" height="100" rx="7" fill="currentColor" opacity=".65" filter="url(#bloom)"/>
+        60,
+        350,
+        `<g ${attr("keyboard")} transform="matrix(1.05 0 -.19 .84 10 0)">
+    <rect x="-75" y="-38" width="440" height="190" fill="currentColor" opacity=".36" mask="url(#pool)" pointer-events="none"/>
+    <rect x="-2" y="7" width="294" height="100" rx="7" fill="currentColor" opacity=".65" filter="url(#bloom)" pointer-events="none"/>
+    <rect width="290" height="103" rx="6" fill="#070910" stroke="#464d62" stroke-width="2"/>
     <rect width="290" height="98" rx="6" fill="#070910" stroke="#67697c" stroke-width="1.8"/>
-    <rect x="5" y="4" width="280" height="89" rx="3" fill="currentColor" opacity=".62"/>
+    <rect x="5" y="4" width="280" height="89" rx="3" fill="currentColor" opacity=".86"/>
     ${a(6, (j) =>
       a(19, (i) => {
         if (j === 5 && i > 3 && i < 10) return "";
         let x = 6 + i * 14.7,
           y = 5 + j * 15;
         let w = j === 5 && i === 3 ? 101 : 13;
-        return `<rect x="${x}" y="${y}" width="${w}" height="12" rx="1.6" fill="url(#key)"/><rect x="${x + w / 2 - 2}" y="${y + 4}" width="4" height="3" rx=".7" fill="currentColor"/>`;
+        return `<rect x="${x}" y="${y}" width="${w}" height="14" rx="1.8" fill="#0d0f18"/><rect x="${x+1}" y="${y}" width="${w-2}" height="11" rx="1.6" fill="url(#key)"/><rect x="${x + w / 2 - 2}" y="${y + 4}" width="4" height="2" rx=".7" fill="currentColor"/>`;
       }),
     )}
     <path d="M10 96H280" stroke="currentColor" stroke-width="2"/></g>`,
@@ -74,7 +91,7 @@ function drawRig(zones, layout, tower, front = false) {
     ? place(
         "mouse",
         413,
-        398,
+        389,
         `<g ${attr("mouse")} transform="rotate(15)">
     <ellipse rx="25" ry="40" fill="currentColor" opacity=".62" filter="url(#bloom)"/><path d="M0 -40 C23 -40 20 -14 24 4 Q30 40 0 40 Q-29 40 -23 2 C-20 -17 -24 -41 0 -40Z" fill="url(#metal)" stroke="#67697a"/>
     <path d="M0 -40V-5M-21 -10L0 -4L22 -10" stroke="#111221" stroke-width="2" fill="none"/><rect x="-3" y="-32" width="6" height="17" rx="3" fill="currentColor"/><path d="M-6 14L0 22L6 14L0 9Z" fill="currentColor"/></g>`,
@@ -83,49 +100,80 @@ function drawRig(zones, layout, tower, front = false) {
   const dock = has("dock")
     ? place(
         "dock",
-        477,
-        322,
+        445,
+        304,
         `<g ${attr("dock")}><path d="M-26 20L-18 -14H17L26 20Z" fill="url(#metal)" stroke="#646474"/><rect x="-18" y="-19" width="36" height="12" rx="4" fill="#10111d" stroke="#686778"/><path d="M-19 18H20" stroke-width="5" stroke="currentColor"/><path d="M-22 19H22" stroke-width="9" filter="url(#bloom)" stroke="currentColor"/></g>`,
       )
     : "";
   const pc =
-    has("board") || has("logo")
+    hasCase
       ? place(
           "pc",
-          tower ? 0 : 515,
-          tower ? 0 : 77,
-          `<g ${has("board") ? attr("board") : ""}>
-    <rect x="8" y="25" width="192" height="272" rx="8" fill="#090a10" stroke="#5a5c6e"/>
-    <path d="M8 25L55 2H242L201 25Z" fill="url(#metal)" stroke="#595a69"/>
-    <path d="M30 21L59 7H211L190 21Z" fill="url(#mesh)"/>
-    <path d="M200 25L242 2V269L200 296Z" fill="url(#frame)" stroke="#535668"/>
-    <path d="M207 31L236 15V264L207 282Z" fill="url(#mesh)"/>
-    <path d="M217 32V265" stroke="currentColor" stroke-width="8" filter="url(#bloom)"/>
-    <path d="M217 32V265" stroke="currentColor" stroke-width="3"/>
-    ${has("board")?`<g transform="translate(222 68) scale(.43 1) skewY(-9)">${fan(0,0,29,"board")}${fan(0,72,29,"board")}${fan(0,144,29,"board")}</g>`:""}
-    <rect x="16" y="34" width="176" height="246" rx="3" fill="#11121b" stroke="#363848"/>
-    <rect x="24" y="42" width="160" height="23" fill="url(#mesh)" stroke="#353846"/>
+          tower ? 0 : 480,
+          tower ? 0 : 36,
+          `<g transform="scale(${tower || custom ? 1 : 1.12})" ${has("board") ? attr("board") : 'color="#475063"'}>
+    <g pointer-events="none">
+      <rect x="-96" y="-66" width="500" height="478" fill="currentColor" mask="url(#pool)" opacity=".28"/>
+      <rect x="-87" y="237" width="450" height="116" fill="#030510" mask="url(#pool)" opacity=".64"/>
+      <rect x="23" y="254" width="341" height="95" fill="currentColor" mask="url(#pool)" opacity=".42"/>
+    </g>
+    <rect x="8" y="25" width="192" height="272" rx="6" fill="#090a10" stroke="url(#edge)" stroke-width="1.5"/>
+    <path d="M8 25L72 2H266L201 25Z" fill="url(#metal)" stroke="url(#edge)"/>
+    <path d="M30 21L75 6H237L192 21Z" fill="url(#mesh)"/>
+    <path d="M200 25L266 2V269L200 296Z" fill="url(#frame)" stroke="url(#edge)" stroke-width="1.6"/>
+    <path d="M204 29L262 9V264L204 288Z" fill="url(#mesh)"/>
+    ${has("board")?`<g transform="translate(233 64) skewY(-20) scale(.69 1)">${fan(0,0,36,"board")}${fan(0,81,36,"board")}${fan(0,162,36,"board")}</g>`:""}
+    <path d="M201 25L266 2V269L201 296Z" fill="url(#caseGlass)" pointer-events="none"/>
+    <rect x="16" y="34" width="176" height="246" rx="3" fill="#090a10" stroke="#363848"/>
+    <rect x="24" y="42" width="160" height="23" fill="url(#metal)" stroke="#353846"/>
+    <rect x="25" y="43" width="158" height="17" fill="url(#mesh)"/>
+    <path d="M28 63H180" stroke="currentColor" stroke-width="2"/>
     <path d="M25 73H141V170H25Z" fill="#1e1f2c" stroke="#454659"/>
-    ${a(4, (i) => `<rect x="${109 + i * 8}" y="79" width="5" height="79" fill="url(#metal)" stroke="#606273"/>`)}
+    ${a(4, (i) => `<rect x="${109 + i * 8}" y="79" width="5" height="79" rx="2" fill="url(#metal)" stroke="#606273"/><path d="M${111 + i * 8} 83v65" stroke="currentColor" stroke-width="1.7"/>`)}
     <rect x="27" y="78" width="24" height="71" fill="url(#metal)"/><path d="M29 82L47 100M29 90L47 108" stroke="currentColor" stroke-width="3"/>
     <rect x="24" y="177" width="148" height="32" fill="url(#metal)" stroke="#515360"/>
     ${a(32, (i) => `<path d="M${27 + 4.4 * i} 183v8" stroke="#0d0e16" stroke-width="2"/>`)}
+    <path d="M33 201H157M28 63H180" stroke="currentColor" stroke-width="6" filter="url(#bloom)"/>
     <path d="M33 201H157" stroke="currentColor" stroke-width="2.8"/><path d="M24 224H182V272H24Z" fill="url(#frame)"/>
     <rect x="34" y="233" width="136" height="28" fill="url(#mesh)"/>
     <rect x="21" y="296" width="28" height="7" rx="2" fill="#080910"/><rect x="158" y="296" width="28" height="7" rx="2" fill="#080910"/>
     ${
-      has("ring")
+      has("ring") || has("logo")
         ? `<path d="M80 119 C116 210 157 136 153 65 M88 112 C130 180 171 122 165 65" fill="none" stroke="#505362" stroke-width="8"/><path d="M80 119 C116 210 157 136 153 65 M88 112 C130 180 171 122 165 65" fill="none" stroke="#161722" stroke-width="5.5"/>
-    <g ${attr("ring")}><circle cx="79" cy="116" r="27" fill="#090812" stroke="currentColor" stroke-width="7" filter="url(#bloom)"/><circle cx="79" cy="116" r="24" fill="#0d0e16" stroke="currentColor" stroke-width="4"/><circle cx="79" cy="116" r="20" stroke="currentColor" fill="none"/></g>
-    <g ${attr("logo")}><circle cx="79" cy="116" r="17" fill="#0b0d13"/><text x="79" y="119.5" text-anchor="middle" fill="currentColor" font-family="Segoe UI" font-size="10" font-weight="800">NZXT</text></g>`
+    <g ${has("ring") ? attr("ring") : 'color="#475063"'}><circle cx="79" cy="116" r="27" fill="#090812" stroke="currentColor" stroke-width="7" filter="url(#bloom)"/><circle cx="79" cy="116" r="24" fill="#0d0e16" stroke="currentColor" stroke-width="4"/><circle cx="79" cy="116" r="20" stroke="currentColor" fill="none"/></g>
+    <g ${has("logo") ? attr("logo") : 'color="#727783"'}><circle cx="79" cy="116" r="17" fill="#0b0d13"/><text x="79" y="119.5" text-anchor="middle" fill="currentColor" font-family="Segoe UI" font-size="10" font-weight="800">NZXT</text></g>`
         : ""
     }
+    <rect x="16" y="34" width="176" height="246" rx="3" fill="url(#caseGlass)" pointer-events="none"/>
+    <path d="M21 288H187" stroke="currentColor" stroke-width="2"/>
     </g>`,
         )
       : "";
-  return `<svg viewBox="${tower ? "-75 -22 402 357" : "0 0 800 500"}" role="group" aria-label="Schéma des zones lumineuses">${defs}<rect x="-300" y="-100" width="1500" height="800" fill="url(#grid)"/>
-    ${tower ? "" : `<path d="M-10 289 H808 M-10 463H808" stroke="#746b91" opacity=".18"/><ellipse cx="400" cy="393" rx="321" ry="50" fill="#020209" opacity=".38" filter="url(#halo)"/>${monitor}${keys}${mouse}${dock}`}
-    ${pc}</svg>`;
+  // Fixed callouts only fit the factory layout. A saved arrangement always wins.
+  const guides = tower || custom || screen ? "" : [
+    ["ring", 95, 376, 543, 143],
+    ["logo", 166, 346, 545, 166],
+    ["board", 237, 422, 510, 261],
+  ].filter(([k]) => has(k)).map(([k, y, bend, x, end]) =>
+    `<g class="guide" ${attr(k)}>
+      <rect x="60" y="${y-32}" width="223" height="53" fill="transparent"/>
+      <circle cx="77" cy="${y}" r="8" fill="currentColor" stroke="#99a1b3" stroke-opacity=".6"/>
+      <title>${esc(label(k))} · Couleur de base</title>
+      <text x="103" y="${y-2}" fill="var(--text)" font-size="19" font-weight="600">${esc(String(label(k)).length > 13 ? names[k] : label(k))}</text>
+      <text x="103" y="${y+19}" fill="var(--muted)" font-family="var(--mono)" font-size="15" data-rig-hex="${k}"></text>
+      <path d="M282 ${y}H${bend}L${bend + Math.abs(end-y)} ${end}H${x}" stroke="var(--border)" opacity=".62" fill="none" pointer-events="none"/>
+      <circle cx="${x}" cy="${end}" r="4" fill="currentColor" stroke="#fff" stroke-width="1.2"/>
+    </g>`).join("");
+  const box = tower ? "-65 -26 400 365" : custom ? "0 0 800 500"
+    : hasCase ? "0 0 800 480" : screen ? "-10 0 540 500"
+    : keys ? "0 210 530 310" : mouse ? "265 250 290 225" : "335 223 220 166";
+  return `<svg viewBox="${box}" role="group" aria-label="Schéma des zones lumineuses">${defs}
+    ${tower ? "" : `<rect x="-800" y="-200" width="2400" height="500" fill="url(#grid)"/>
+    <g fill="none" stroke="url(#floor)">
+      ${a(31, i => `<path d="M${(i-15)*78+400} 282L${(i-15)*138+400} 514"/>`)}
+      ${a(8, i => `<path d="M-800 ${292+i*i*4}h2400v1"/>`)}
+    </g>${monitor}${keys}${mouse}${dock}`}
+    ${pc}${guides}</svg>`;
 }
 // Schéma du PG32UCDMR vu de face. Les repères ne simulent pas une mesure.
 function monitorFront(legend = false) {

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const {chromium} = require("playwright-core");
 const read = file => fs.readFileSync(file, "utf8");
-const output = "target/validation-v1";
+const output = process.env.CHROMA_PRINT_DIR || "target/validation-v1";
 const html = read("ui/index.html")
   .replace("<!--LOGO-->", () => read("assets/brand.svg"))
   .replace(/\/\*([A-Z]+)\*\//g, (_, key) => {
@@ -35,11 +35,24 @@ const html = read("ui/index.html")
       zones = ["board","ring","logo","keyboard","mouse","dock"];
       inv = {devices:zones.map(id => ({id, name:names[id], zones:[id]})), conflicts:[], displays:[]};
       selection = [...zones];
-      S = normalize({theme:"dark", version:1, scene:{colors:{
+      S = normalize({theme:"dark", version:1, active:"Crépuscule", scene:{colors:{
         board:"#FF783B", ring:"#F6C453", logo:"#F6C453", keyboard:"#65C8F6", mouse:"#65C8F6", dock:"#65C8F6"
       }}});
+      S.profiles.push({name:S.active, scene:structuredClone(S.scene)});
       ready = lightAccess = true;
-      sample = {cpu_temp:45, gpu_temp:52, liquid_temp:31, pump_rpm:1985};
+      const start = Date.now() - 31 * 3000;
+      history = Array.from({length:32}, (_, i) => ({
+        timestamp:start + i * 3000,
+        cpu_temp:45 + Math.round(3*Math.sin(i*.76) + 2*Math.sin(i*1.72)),
+        gpu_temp:52 + Math.round(3*Math.cos(i*.51) + Math.sin(i*2.7)),
+        liquid_temp:31 + Math.sin(i*.25),
+        pump_rpm:1985 + Math.round(7*Math.sin(i*1.37) + 9*Math.sin(i*.36)),
+      }));
+      sample = history.at(-1);
+      api.call = async name => {
+        if (name === "cooling.catalog") return {channels:[]};
+        throw Error(name);
+      };
       drawMeters();
       render();
       document.documentElement.style.setProperty("print-color-adjust", "exact");
@@ -47,25 +60,72 @@ const html = read("ui/index.html")
     });
     fs.mkdirSync(output, {recursive:true});
     const overflow = [];
-    for (const [width,height] of [[1360,856],[1080,680],[920,640],[800,580]]) {
+    let layouts = 0;
+    for (const [width,height] of [[1360,856],[1181,720],[1080,680],[931,690],[920,640],[800,580]]) {
       await page.setViewportSize({width,height});
-      for (const theme of ["dark","light"]) {
-        const failures = await page.evaluate(async light => {
-          document.documentElement.classList.toggle("light", light);
-          await document.fonts.ready;
-          return [...document.querySelectorAll("#head,#main,.home,.plot,.plotbar,.zone-row,.inspector,#meters")]
-            .filter(el => el.scrollWidth > el.clientWidth + 1)
-            .map(el => [el.id || el.className, el.scrollWidth - el.clientWidth]);
-        }, theme === "light");
-        if (failures.length) overflow.push({width, theme, failures});
-        if (width === 1360 || width === 800) {
-          await page.pdf({path:output + "/home-" + width + "-" + theme + ".pdf",
-            width:width+"px",height:height+"px",printBackground:true});
+      for (const view of ["desk","tower","list","screen","preview","studio","profiles","monitor","settings","display","diagnostic","migration","cooling"]) {
+        await page.evaluate(async view => {
+          window.chromaSensorsReady = view === "preview";
+          lightAccess = !window.chromaSensorsReady;
+          inv.devices = zones.map(id => ({id, name:names[id], zones:[id]}));
+          if (view === "screen") inv.devices.push({id:"monitor", name:"Écran", zones:["monitor"]});
+          page = Object.hasOwn(pages, view) ? view : "home";
+          mode = ["list", "tower"].includes(view) ? view : "desk";
+          await render();
+        }, view);
+        for (const theme of ["dark","light"]) {
+          ++layouts;
+          const failures = await page.evaluate(async light => {
+            document.documentElement.classList.toggle("light", light);
+            await document.fonts.ready;
+            const targets = "#head,#main,.home,.plot,.plotbar,.zone-row,.inspector,#meters,#meters button,.swatches,.profile,.quick-profile";
+            const failed = [...document.querySelectorAll(targets)]
+              .filter(el => el.scrollWidth > el.clientWidth + 1)
+              .map(el => [el.id || el.className, el.scrollWidth - el.clientWidth]);
+            if (page === "home" && mode === "desk" && innerWidth === 800 && !hasDisplay()) {
+              const footer = document.querySelector("#meters").getBoundingClientRect().top;
+              for (const el of document.querySelectorAll(".zones, .bottom")) {
+                if (el.getBoundingClientRect().bottom > footer) failed.push([el.className, "footer"]);
+              }
+            }
+            return failed;
+          }, theme === "light");
+          if (failures.length) overflow.push({view, width, theme, failures});
+          if (view === "desk" && (width === 1360 || width === 800) ||
+              width === 1360 && theme === "dark" && ["profiles","screen","monitor","preview"].includes(view)) {
+            const name = view === "desk" ? "home" : view;
+            await page.pdf({path:output + "/" + name + "-" + width + "-" + theme + ".pdf",
+              width:width+"px",height:height+"px",printBackground:true});
+          }
         }
       }
     }
+    const checks = await page.evaluate(() => {
+      page = "home";
+      scene().colors.board = "#2200FE";
+      render();
+      const color = document.querySelector("[data-rig-hex=board]").textContent;
+      const projection = () => [
+        document.querySelector(".stage svg").getAttribute("viewBox"),
+        document.querySelector("[data-place=pc] > g").getAttribute("transform"),
+      ].join("/");
+      moving = true;
+      render();
+      const before = projection();
+      S.layout = {pc:[93,24]};
+      moving = false;
+      render();
+      const stable = before === projection();
+      const pose = document.querySelector("[data-place=pc]").getAttribute("transform");
+      const guides = document.querySelectorAll(".guide").length;
+      S.layout = {};
+      zones = selection = [];
+      render();
+      return {color, pose, stable, guides, empty:!!document.querySelector('[data-act="refresh"]')};
+    });
+    assert.deepEqual(checks, {color:"#2200FE", pose:"translate(93 24)", stable:true, guides:0, empty:true});
     assert.deepEqual(errors, []);
     assert.deepEqual(overflow, []);
-    console.log("8 layouts verified, 4 offscreen prints");
+    console.log(layouts, "layouts verified, 8 offscreen prints");
   } finally { await browser.close(); }
 })().catch(err => {console.error(err); process.exitCode = 1;});

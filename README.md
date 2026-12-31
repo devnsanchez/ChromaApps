@@ -10,7 +10,7 @@ RustCore Chroma permet de **régler l’éclairage du PC et de suivre son refroi
 
 ![Tour orange et périphériques bleus dans le plan du bureau, avec la roue des couleurs et les mesures de température](docs/apercus/installation.png)
 
-*Dans cet aperçu, la tour est orange et les périphériques sont bleus. Les températures et la vitesse de la pompe sont simulées. Aucun réglage n’a été envoyé au matériel.*
+*Le profil Crépuscule et les mesures de cet exemple sont fictifs. La tour est orange, le Kraken est doré et les périphériques sont bleus. Aucun réglage n’a été envoyé au matériel.*
 
 <details>
 <summary>Voir la même installation en thème clair</summary>
@@ -25,6 +25,12 @@ Sur une carte mère compatible, ouvre **Suivi** pour lire la température CPU. P
 >
 > Les [essais sur Windows Server 2025 x64](https://github.com/devnsanchez/RustCore-Chroma/actions/runs/52739320367) ont validé l’installation neuve et la mise à niveau depuis la 0.3.20 avec données fictives. Utilisez le simulateur. La reprise après une déconnexion USB reste à tester sur banc. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
+## Nouveautés de la version 1.1.0
+
+Dans **Mon installation**, le dessin de la tour reflète les couleurs de la scène. Si la disposition initiale ne comprend pas d’écran, les repères indiquent la couleur de base de chaque zone de la tour. Sélectionne un repère pour régler cette zone. Si tu déplaces un appareil, les repères fixes s’effacent pour laisser place à ta disposition.
+
+La roue graduée et la barre de luminosité reprennent la couleur sélectionnée. **Profils** montre la palette de chaque scène et le bandeau des mesures distingue les quatre courbes par leur couleur. Les thèmes clair et sombre conservent les mêmes commandes.
+
 ## Nouveautés de la version 1.0.0
 
 La nouvelle icône identifie Chroma dans la suite. L’aperçu enregistre la scène de travail localement. Les commandes d’envoi apparaissent après autorisation. L’interface distingue les envois des couleurs effectivement relues et écarte les réponses tardives après un changement d’appareil détecté. Le test de dix secondes annule la restauration sur une interface USB différente. Le bandeau de mesures interrompt le tracé en cas de perte de sonde ou de rupture des relevés.
@@ -33,7 +39,7 @@ La nouvelle icône identifie Chroma dans la suite. L’aperçu enregistre la sc�
 
 ## Installation
 
-À partir de la version 1.0.5, ouvre le fichier **-setup.exe** pour Windows 11 x64. Il contient Chroma, sa CLI et le lecteur de sondes. Windows demande les droits administrateur pour installer le service sur le PC. Chroma reste dans le dossier personnel du compte et utilise WebView2. Une mise à niveau conserve les réglages de l’ancien MSI. Le paquet 1.0.5 est non signé.
+À partir de la version 1.0.5, ouvre le fichier **-setup.exe** pour Windows 11 x64. Il contient Chroma, sa CLI et le lecteur de sondes. Windows demande les droits administrateur pour installer le service sur le PC. Chroma reste dans le dossier personnel du compte et utilise WebView2. Une mise à niveau conserve les réglages de l’ancien MSI. Les paquets 1.0.5 et 1.1.0 sont non signés.
 
 Ouvre **RustCore Chroma** depuis Démarrer. Dans les applications installées de Windows, la même entrée permet de réparer ou de supprimer Chroma et le lecteur. Sur un PC partagé, désinstaller le lecteur affecte les autres comptes. Au besoin, relance l’installateur avec **Réparer** depuis le compte concerné.
 

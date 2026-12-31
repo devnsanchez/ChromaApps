@@ -834,7 +834,7 @@ function nav() {
   $("#rail nav .active")?.setAttribute("aria-current", "page");
   $("#engine").innerHTML = `<div class="row"><i class="dot"></i><span>Moteur local</span></div>`;
   const lead = {
-    home: `${inv.devices.length} périphériques  ·  ${zones.length} zones lumineuses`,
+    home: `${inv.devices.length} périphérique${inv.devices.length > 1 ? "s" : ""}  ·  ${zones.length} zone${zones.length > 1 ? "s lumineuses" : " lumineuse"}`,
     studio: "Scène et effets par zone",
     cooling: inv.board,
     profiles: "Scènes locales et règles automatiques",
@@ -847,12 +847,12 @@ function nav() {
   $("#head").innerHTML =
     `<div><h1>${pages[page][1]}</h1><div class="lead">${esc(lead[page])}</div></div><div class="row">
     ${button("undo", "Undo2", "Annuler la dernière modification", "sq flat")}
-    <select id="quick" aria-label="Activer un profil lumineux">${profiles()
+    <div class="quick-profile">${ic("Layers", 16)}<select id="quick" aria-label="Activer un profil lumineux">${profiles()
       .map((p) => `<option ${p.name === S.active ? "selected" : ""}>${esc(p.name)}</option>`)
-      .join("")}</select>
+      .join("")}</select></div>
     ${button("save", "Save", "Enregistrer sous…", "sq")}
     ${lightAccess ? button("toggle", "Power", muted ? "Rallumer les LED" : "Éteindre les LED", muted ? "active" : "")
-      : sensorPreview() ? button("authorizeControls", "Lock", "LED et refroidissement") : ""}</div>`;
+      : sensorPreview() ? button("authorizeControls", "Lock", "LED et refroidissement", "primary") : ""}</div>`;
   $("#quick").onchange = (e) => choose(e.target.value, true);
 }
 function selectZone(k, multi) {
@@ -878,9 +878,11 @@ function updateColor() {
       value.textContent = raw(value.dataset.hex);
       value.previousElementSibling.style.background = value.textContent;
     }
+    for (const value of $$("[data-rig-hex]")) value.textContent = raw(value.dataset.rigHex);
     $("#wheel i").style.cssText =
       `left:${50 + 49 * s * Math.sin((h * Math.PI) / 180)}%;top:${50 - 49 * s * Math.cos((h * Math.PI) / 180)}%;background:${c}`;
-    $("#wheel").style.filter = `brightness(${Math.max(0.22, v)})`;
+    $("#wheel").style.setProperty("--value", Math.max(0.22, v));
+    $("#brightness").style.setProperty("--tint", c);
   }
 }
 function inspector() {
@@ -890,8 +892,8 @@ function inspector() {
   return `<section class="card inspector">
  <div class="spread"><div><div class="cap">${selection.length === zones.length ? "Synchronisation générale" : selection.length + " zone" + (selection.length > 1 ? "s" : "") + " sélectionnée" + (selection.length > 1 ? "s" : "")}</div><h2>${selection.length > 1 ? (selection.length === zones.length ? "Toutes les zones" : "Sélection multiple") : esc(label(k))}</h2></div>${button("lock", allow(k) ? "LockOpen" : "Lock", allow(k) ? "Verrouiller la sélection" : "Déverrouiller la sélection", "flat sq")}</div>
  <div class="spread"><label for="effect">Effet</label><select id="effect">${choices(modes, s.modes[k] || s.mode)}</select></div>
- <div class="wheel" id="wheel" role="slider" aria-label="Teinte et saturation" tabindex="0" aria-valuemin="0" aria-valuemax="360" aria-valuenow="${Math.round(toHSV(raw(k))[0])}"><i></i></div>
- <div class="row"><input type="color" id="color" aria-label="Choix de la couleur"><input class="hex" id="hex" aria-label="Couleur hexadécimale" maxlength="7" spellcheck="false">${button("rgb", null, "RVB / TSV", "small")}${button("favorite", "Star", "Favoris", "sq flat")}</div>
+ <div class="dial"><div class="wheel" id="wheel" role="slider" aria-label="Teinte et saturation" tabindex="0" aria-valuemin="0" aria-valuemax="360" aria-valuenow="${Math.round(toHSV(raw(k))[0])}"><i></i></div></div>
+ <div class="row"><div class="color-code"><input type="color" id="color" aria-label="Choix de la couleur"><input class="hex" id="hex" aria-label="Couleur hexadécimale" maxlength="7" spellcheck="false"></div>${button("rgb", null, "RVB / TSV", "small")}${button("favorite", "Star", "Favoris", "sq flat")}</div>
  <div class="swatches">${[...new Set([...S.favorites, ...palette])]
    .slice(0, 9)
    .map(
@@ -900,7 +902,7 @@ function inspector() {
    )
    .join("")}</div>
  ${range("brightness", selection.length === zones.length ? "Luminosité générale" : "Luminosité des zones", selection.length === zones.length ? s.master : (s.levels[k] ?? 100))}
- <div class="spread"><small id="sync" role="status" class="row"></small>${button("nav:studio", "SlidersHorizontal", "Studio", "small flat")}</div>
+ <div class="spread sync-line"><small id="sync" role="status" class="row"></small>${button("nav:studio", "SlidersHorizontal", "Studio", "small flat")}</div>
  ${lightAccess ? `<div class="bottom">${button("resend", "RefreshCw", "Renvoyer")}${button("test", "Timer", "Tester 10 s")}${button("report", "ClipboardList", "Détail des envois", "sq flat")}</div>` : ""}</section>`;
 }
 function needsTowerAccess() {
@@ -1068,7 +1070,8 @@ function home() {
   const list =
     mode === "list"
       ? `<div class="zone-list">${zones.map((k) => zoneRow(k, true)).join("")}</div>`
-      : `<div class="stage">${drawRig(zones, mode === "tower" ? {} : S.layout, mode === "tower", hasDisplay() && !rearEnabled)}<div class="tip">${moving ? "Glisse un appareil pour le déplacer" : mode === "tower" ? "Schéma • câblage à identifier" : "Aperçu RGB   ·   Ctrl + clic pour sélectionner plusieurs zones"}</div></div>`;
+      : `<div class="stage${moving ? " moving" : ""}">${drawRig(zones, mode === "tower" ? {} : S.layout, mode === "tower", hasDisplay() && !rearEnabled, moving)}
+        <div class="tip">${moving ? "Glisse un appareil pour le déplacer" : mode === "tower" ? "Schéma · câblage à identifier" : "Ctrl + clic pour sélectionner plusieurs zones"}</div></div>`;
   main.innerHTML = `<div class="home"><section class="plot">
  <div class="plotbar"><div class="segments">${[
    ["desk", "Monitor", "Bureau"],
@@ -1480,9 +1483,16 @@ let imported = null,
   rulePermit = false,
   paused = false;
 function profileCard(p, i) {
-  const c = zones.map((k) => p.scene.colors[k]).filter(valid);
-  return `<article class="pad stack"><div class="spread"><h3 class="break">${esc(p.name)}</h3>${S.active === p.name ? ic("CircleCheck") : ""}</div>
- <div class="row">${c.map((v) => `<div class="grow" style="border-radius:8px;height:34px;background:${v}"></div>`).join("")}</div>
+  const c = (zones.length ? zones : Object.keys(names)).map((k) => p.scene.colors[k]).filter(valid);
+  const colors = [...new Set(c)];
+  const gradient = colors.length > 1 ? `linear-gradient(110deg,${colors.join(",")})` : colors[0] || "var(--card)";
+  return `<article class="pad stack profile${S.active === p.name ? " current" : ""}">
+ <div class="sample" style="--spectrum:${gradient}" aria-hidden="true">
+   <svg viewBox="0 0 300 80" preserveAspectRatio="none">${Array.from({ length: 16 }, (_, j) =>
+    `<path d="M-5 ${17 + 5*j} C84 ${120 - j*5},174 ${-84 + j*7},306 ${29 + j*4}"/>`).join("")}</svg>
+   <div>${colors.map(swatch).join("")}</div>
+ </div>
+ <div class="spread"><h3 class="break">${esc(p.name)}</h3>${S.active === p.name ? ic("CircleCheck") : ""}</div>
  <small>${p.builtin ? "Modèle" : p.from ? esc(p.from) : "Profil local"}${p.cooling ? " · courbes incluses" : ""}</small>
  <div class="wrap">${button("choose:" + i, "Eye", "Aperçu", "small")}${button("use:" + i, "Check", "Activer", "small")}${p.builtin ? "" : button("delete:" + i, "Trash2", "Supprimer", "sq flat")}</div></article>`;
 }
@@ -1976,7 +1986,7 @@ function createMeters(compact) {
   } else {
     container.innerHTML = meterKeys.map(([k, title, icon]) =>
       `<button data-act="meter:${k}">${ic(icon, 21)}<div><small>${title}</small><strong><span></span><small class="reason"></small></strong></div>` +
-      '<svg viewBox="0 0 90 30" class="spark" style="display:none"><polyline fill="none" stroke="var(--accent)" stroke-width="1.7"/></svg></button>').join("");
+      '<svg viewBox="0 0 90 30" class="spark" aria-hidden="true" style="display:none"><polyline fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/></svg></button>').join("");
   }
   return [...container.querySelectorAll(compact ? ".box" : "button")].map(node => ({
     node, value:node.querySelector(compact ? "b" : "strong span"),

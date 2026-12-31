@@ -13,7 +13,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess -or
     $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA -or
     $env:GITHUB_RUN_ID -notmatch '\A[1-9][0-9]+\z' -or !$env:RUNNER_TEMP -or !$env:GITHUB_WORKSPACE -or
     $PSScriptRoot -ne (Join-Path $env:GITHUB_WORKSPACE 'scripts') -or $env:GH_TOKEN -or $env:GITHUB_TOKEN -or
-    $env:MODE -cnotin 'fresh','upgrade','rollback' -or $env:EXPECTED -notmatch '\A[a-f0-9]{64}\z' -or
+    $env:MODE -cnotin 'fresh','upgrade','upgrade-bundle','rollback' -or $env:EXPECTED -notmatch '\A[a-f0-9]{64}\z' -or
     $env:EXPECTED -match '^0+$' -or (Get-CimInstance Win32_OperatingSystem).ProductType -ne 3 -or
     [Environment]::OSVersion.Version.Build -ne 26100 -or
     !([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole(
@@ -22,7 +22,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess -or
 }
 
 $name = 'RustCore Chroma'
-$version = '1.0.5'
+$version = '1.1.0'
 $bundle = Join-Path $env:RUNNER_TEMP "RustPilot-chroma-$version-windows-x64-setup.exe"
 $oldName = 'RustPilot-chroma-1.0.0-windows-x64.msi'
 $old = Join-Path $env:RUNNER_TEMP $oldName
@@ -102,22 +102,22 @@ function Assert-Product([string]$Family, [string]$VersionExpected) {
     }
 }
 
-function Assert-Installed {
+function Assert-Installed([string]$ExpectedVersion) {
     Assert-NoLaunch
     Assert-Settings
-    Assert-Product $appFamily $version
-    Assert-Product $sensorFamily $version
-    if ((Get-ItemPropertyValue -LiteralPath $registry -Name Version) -cne $version -or
+    Assert-Product $appFamily $ExpectedVersion
+    Assert-Product $sensorFamily $ExpectedVersion
+    if ((Get-ItemPropertyValue -LiteralPath $registry -Name Version) -cne $ExpectedVersion -or
         !(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Application ou raccourci absent.' }
     foreach ($binary in $appExe,(Join-Path $appDir 'chroma-cli.exe'),$sensorExe) {
         $file = Get-Item -LiteralPath $binary
-        if ($file.VersionInfo.ProductVersion -cne $version -or $file.VersionInfo.ProductName -cne $name -or
+        if ($file.VersionInfo.ProductVersion -cne $ExpectedVersion -or $file.VersionInfo.ProductName -cne $name -or
             $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Exécutable installé incorrect.' }
         Write-Host "$($file.Name) · SHA-256 $((Get-FileHash -LiteralPath $binary).Hash)"
     }
     $visible = @(Get-ChromaEntries)
     if ($visible.Count -ne 1 -or $visible[0].GetValue('DisplayName') -cne $name -or
-        $visible[0].GetValue('DisplayVersion') -cne $version -or
+        $visible[0].GetValue('DisplayVersion') -cne $ExpectedVersion -or
         $visible[0].GetValue('QuietUninstallString') -notlike '*-setup.exe*/uninstall /quiet') {
         throw 'Une seule entrée de désinstallation du paquet complet est attendue.'
     }
@@ -152,7 +152,7 @@ try {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($bundle)
     if ($info.ProductName -cne $name -or $info.CompanyName -cne 'RustCore' -or
         $info.ProductVersion -cne $version -or (Get-AuthenticodeSignature -LiteralPath $bundle).Status -ne 'NotSigned') {
-        throw 'Ce banc exige le candidat non signé de Chroma 1.0.5.'
+        throw 'Ce banc exige le candidat non signé de Chroma 1.1.0.'
     }
     $query = "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='RustCoreChroma.exe' OR ProcessName='chroma-cli.exe' OR ProcessName='ChromaSensors.exe' OR ProcessName='ChromaAura.exe'"
     $null = Register-CimIndicationEvent -SourceIdentifier $watch -Query $query
@@ -170,6 +170,17 @@ try {
         if ((Get-FileHash -LiteralPath $appExe).Hash -ne '466ed7517e71c0a53891726d667405fb447e6a6b31bb5b5582972531635fbcad') {
             throw 'Exécutable de référence incorrect.'
         }
+    }
+    if ($env:MODE -ceq 'upgrade-bundle') {
+        $tag = 'windows-f449c0abab8ff3e60d38d616652cab0b567b8548'
+        $oldName = 'RustPilot-chroma-1.0.5-windows-x64-setup.exe'
+        $old = Join-Path $env:RUNNER_TEMP $oldName
+        if (Test-Path -LiteralPath $old) { throw 'Destination EXE occupée.' }
+        Invoke-WebRequest "https://github.com/devnsanchez/RustCore-Chroma/releases/download/$tag/$oldName" -OutFile $old -MaximumRetryCount 2
+        $previous = Open-PinnedFile $old '9365c0534672d0ef8b0c4ef46f21076c8fff0654ce915620cde73c25f31a1710'
+        $setup = Start-Process -FilePath $old -ArgumentList '/quiet','/norestart' -WindowStyle Hidden -Wait -PassThru
+        if ($setup.ExitCode -ne 0) { throw "Installation EXE 1.0.5 impossible ($($setup.ExitCode))." }
+        Assert-Installed '1.0.5'
     }
     if ($env:MODE -cne 'fresh') {
         [void][IO.Directory]::CreateDirectory($data)
@@ -197,7 +208,7 @@ try {
     } else {
         $setup = Start-Process -FilePath $bundle -ArgumentList '/quiet','/norestart' -WindowStyle Hidden -Wait -PassThru
         if ($setup.ExitCode -ne 0) { throw "Installation impossible ($($setup.ExitCode))." }
-        Assert-Installed
+        Assert-Installed $version
         $remove = Start-Process -FilePath $bundle -ArgumentList '/uninstall','/quiet','/norestart' -WindowStyle Hidden -Wait -PassThru
         if ($remove.ExitCode -ne 0) { throw "Désinstallation impossible ($($remove.ExitCode))." }
     }
