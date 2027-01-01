@@ -5,7 +5,12 @@ use crate::{OutputGuard, UsbIdentity};
 use anyhow::{Context, Result, bail, ensure};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, ptr::null};
+use std::{
+    collections::BTreeSet,
+    ptr::null,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
@@ -339,6 +344,7 @@ struct Scene {
     board_leds: Option<u8>,
     board_gen1: bool,
     board_static: bool,
+    profile_epoch: Option<u64>,
     pixels: Pixels,
 }
 
@@ -396,9 +402,19 @@ impl Scene {
 trait Link {
     fn send(&self, report: &Report) -> Result<()>;
     fn receive(&self, timeout_ms: i32) -> Result<Option<Report>>;
+    fn wait_for_board(&self, delay: Duration, check_access: bool) -> Result<()>;
 }
 
 impl Link for HidDevice {
+    fn wait_for_board(&self, delay: Duration, check_access: bool) -> Result<()> {
+        std::thread::sleep(delay);
+        if check_access {
+            let conflicts = Target::Board.conflicts(&processes()?);
+            ensure!(conflicts.is_empty(), "{}", blocked_message(&conflicts));
+        }
+        Ok(())
+    }
+
     fn send(&self, report: &Report) -> Result<()> {
         let n = self.write(report).map_err(|_| {
             anyhow::anyhow!("Envoi HID impossible. Vérifier les autres gestionnaires.")
@@ -814,7 +830,8 @@ fn board(
     board_leds: Option<u8>,
     pixels: Option<&[Color]>,
     gen1: bool,
-) -> Result<(u8, u8)> {
+    profile: Option<u64>,
+) -> Result<(u8, u8, bool)> {
     ensure!(
         board_leds.is_none_or(|n| (1..=120).contains(&n))
             && pixels.is_none_or(|values| Some(values.len()) == board_leds.map(usize::from)),
@@ -826,6 +843,7 @@ fn board(
     );
     let info = BoardInfo::read(link)?;
     info.validate()?;
+    check_profile(profile)?;
     if let (Some(count), Some(max)) = (board_leds, info.strip_max) {
         ensure!(
             count <= max,
@@ -841,7 +859,9 @@ fn board(
         link.send(&packet([0xec, 0x52, 0x53, 0, 1]))?;
         let _ = link.receive(100)?;
         std::thread::sleep(std::time::Duration::from_millis(50));
+        check_profile(profile)?;
     }
+    let ar42 = known_ar42(&info);
     let fixed_mode = info.fixed_modes[0];
     let mut modes = info.fixed_modes;
     if board_leds.is_some() {
@@ -858,8 +878,9 @@ fn board(
             link.send(&packet([0xec, 0x35, mode, 0, 0, 0xff]))?;
         }
     }
+    check_profile(profile)?;
     send_board(link, color, info.fixed, board_leds, pixels)?;
-    Ok((info.fixed, strip_mode))
+    Ok((info.fixed, strip_mode, ar42))
 }
 
 fn send_board(
@@ -887,6 +908,45 @@ struct BoardBurst {
     onboard: bool,
     fixed: u8,
     strip_mode: u8,
+    ar42: bool,
+}
+
+// L'interface peut remplacer une sélection pendant que le thread USB garde
+// la poignée. L'annulation ne doit donc jamais attendre le verrou de la carte.
+static PROFILE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub fn board_profile_epoch() -> u64 {
+    PROFILE_EPOCH.load(Ordering::Relaxed)
+}
+
+pub fn cancel_board_profile() {
+    PROFILE_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+fn check_profile(epoch: Option<u64>) -> Result<()> {
+    ensure!(
+        epoch.is_none_or(|id| id == board_profile_epoch()),
+        "Profil remplacé."
+    );
+    Ok(())
+}
+
+// Sur l'AR42, une seule trame après la bascule Gen1 peut laisser revenir
+// l'arc-en-ciel. Reproduire un geste court, sans réinitialiser la prise.
+fn finish_profile(link: &impl Link, scene: &Scene, fixed: u8) -> Result<()> {
+    let color = scene.board.context("Couleur carte manquante.")?;
+    for frame in 1..=24 {
+        link.wait_for_board(Duration::from_millis(65), frame % 4 == 0)?;
+        check_profile(scene.profile_epoch)?;
+        send_board(
+            link,
+            color,
+            fixed,
+            scene.board_leds,
+            scene.pixels.strip.as_deref(),
+        )?;
+    }
+    Ok(())
 }
 
 fn board_burst() -> std::sync::MutexGuard<'static, Option<BoardBurst>> {
@@ -907,7 +967,7 @@ fn board_frame(
     scene: &Scene,
     live: bool,
     settled: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let color = scene.board.context("Couleur carte manquante.")?;
     let pixels = scene.pixels.strip.as_deref();
     // take invalide la série si un seul envoi échoue.
@@ -919,30 +979,42 @@ fn board_frame(
             && b.onboard == scene.board_static
             && (b.lit || !wants_light(color, pixels))
     });
-    let (fixed, strip_mode) = if settled {
+    let profile = scene.profile_epoch.filter(|_| scene.board_gen1 && !settled);
+    check_profile(profile)?;
+    let (fixed, strip_mode, ar42) = if settled {
         let b = warm.context("La session USB de la tour a changé. Renvoie la couleur.")?;
         ensure!(b.gen1 && !b.onboard, "Reprise réservée au ruban Gen1.");
         let count = b.leds.context("Longueur ARGB manquante.")?;
         link.send(&packet([0xec, 0x35, b.strip_mode, 0, 0, 0xff]))?;
         direct(link, 0, count, color, pixels)?;
-        (b.fixed, b.strip_mode)
+        (b.fixed, b.strip_mode, b.ar42)
     } else if let Some(b) = warm {
         if b.onboard {
             send_static(link, color)?;
         } else {
             send_board(link, color, b.fixed, b.leds, pixels)?;
         }
-        (b.fixed, b.strip_mode)
+        (b.fixed, b.strip_mode, b.ar42)
     } else if scene.board_static {
         board_static(
             link,
             color,
             scene.board_leds.context("Longueur ARGB manquante.")?,
         )?;
-        (5, 5)
+        (5, 5, true)
     } else {
-        board(link, color, scene.board_leds, pixels, scene.board_gen1)?
+        board(
+            link,
+            color,
+            scene.board_leds,
+            pixels,
+            scene.board_gen1,
+            profile,
+        )?
     };
+    if ar42 && profile.is_some() {
+        finish_profile(link, scene, fixed)?;
+    }
     if live {
         *cache = Some(BoardBurst {
             lit: wants_light(color, pixels),
@@ -953,9 +1025,10 @@ fn board_frame(
             onboard: scene.board_static,
             fixed,
             strip_mode,
+            ar42,
         });
     }
-    Ok(())
+    Ok(ar42 && profile.is_some())
 }
 
 fn apply_device(
@@ -965,7 +1038,7 @@ fn apply_device(
     monitor_count: &mut Option<u8>,
     live: bool,
     settled: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let _guard = device_lock(match target {
         Target::Board => "B550Aura",
         Target::Monitor => "PG32Aura",
@@ -978,7 +1051,8 @@ fn apply_device(
         return kraken::send(
             info,
             &kraken_report(scene.logo, scene.ring, scene.pixels.ring.as_ref())?,
-        );
+        )
+        .map(|()| false);
     }
     let dev = info
         .open_device(api)
@@ -989,7 +1063,8 @@ fn apply_device(
             scene.monitor.context("Couleur écran manquante.")?,
             scene.pixels.monitor.as_deref(),
             monitor_count,
-        ),
+        )
+        .map(|()| false),
         Target::Board => board_frame(&mut board_burst(), &dev, info.path(), scene, live, settled),
         Target::Kraken => unreachable!(),
     }
@@ -1010,6 +1085,7 @@ fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
             continue;
         }
         let mut monitor_count = None;
+        let mut repeated = false;
         let selected = target.find(&api).and_then(|info| {
             guard.check(key, || {
                 UsbIdentity::Hid(
@@ -1032,11 +1108,15 @@ fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
             } else {
                 let live = req["action"] == "rgb.live";
                 match apply_device(target, scene, &api, &mut monitor_count, live, live && req["settled"] == true) {
-                    Ok(()) if target == Target::Board && scene.board_static =>
+                    Ok(true) => {
+                        repeated = true;
+                        ("sent", "Couleur envoyée en série sur la tour. À confirmer sur les LED.".into())
+                    }
+                    Ok(false) if target == Target::Board && scene.board_static =>
                         ("sent","Couleur fixe embarquée envoyée aux deux zones, sans sauvegarde. À confirmer sur la tour.".into()),
-                    Ok(()) if target == Target::Board && scene.board_leds.is_none() =>
+                    Ok(false) if target == Target::Board && scene.board_leds.is_none() =>
                         ("sent","Envoyée, à confirmer. Zones fixes uniquement. Renseigner le nombre de LED pour la prise ARGB.".into()),
-                    Ok(()) => ("sent","Envoyée, à confirmer sur le périphérique.".into()),
+                    Ok(false) => ("sent","Envoyée, à confirmer sur le périphérique.".into()),
                     Err(e) => ("error", format!("{e} Vérifier l’état du périphérique avant un nouvel essai.")),
                 }
             }
@@ -1057,7 +1137,7 @@ fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
                     _ => None,
                 };
                 results.push(json!({"zone":zone,"color":color,"ok":ok,"status":status,"message":message,"verified":false,
-                    "ledCount":count,"perLed":req["pixels"].get(zone).is_some()}));
+                    "ledCount":count,"perLed":req["pixels"].get(zone).is_some(),"profileRepeated":repeated}));
             }
         }
     }
@@ -1072,7 +1152,10 @@ pub(super) fn guarded(req: &Value, guard: OutputGuard<'_>) -> Result<Value> {
     match req["action"].as_str() {
         Some("rgb.check") => check(req),
         Some("rgb.apply" | "rgb.live") => {
-            let scene = Scene::parse(req)?;
+            let mut scene = Scene::parse(req)?;
+            if scene.board_gen1 && matches!(guard, OutputGuard::Normal) {
+                scene.profile_epoch = req["boardProfileEpoch"].as_u64();
+            }
             apply(req, &scene, guard).inspect_err(|_| {
                 if scene.board.is_some() {
                     reset_board_burst();
@@ -1102,8 +1185,16 @@ mod tests {
     struct Mock {
         sent: RefCell<Vec<Report>>,
         replies: RefCell<Vec<Option<Report>>>,
+        waits: RefCell<Vec<(Duration, bool)>>,
+        interrupt_at: Option<usize>,
     }
     impl Link for Mock {
+        fn wait_for_board(&self, delay: Duration, check_access: bool) -> Result<()> {
+            let mut waits = self.waits.borrow_mut();
+            waits.push((delay, check_access));
+            ensure!(Some(waits.len()) != self.interrupt_at, "Accès interrompu.");
+            Ok(())
+        }
         fn send(&self, p: &Report) -> Result<()> {
             self.sent.borrow_mut().push(*p);
             Ok(())
@@ -1226,7 +1317,7 @@ mod tests {
         r[31] = 5;
         r[33] = 2;
         let link = Mock::new(&[fw, r]);
-        board(&link, [1, 2, 3], Some(43), None, false).unwrap();
+        board(&link, [1, 2, 3], Some(43), None, false, None).unwrap();
         let sent = link.sent.borrow();
         assert_eq!(sent[6][..5], [0xec, 0x40, 0x84, 0, 5]);
         assert_eq!(sent[7][..5], [0xec, 0x40, 0, 0, 20]);
@@ -1306,9 +1397,9 @@ mod tests {
         config[33] = 2;
         let pixels: Vec<_> = (0..120).map(|i| [i, 100, 255 - i]).collect();
         let link = Mock::new(&[fw, config]);
-        assert!(board(&link, [7; 3], Some(119), Some(&pixels), false).is_err());
+        assert!(board(&link, [7; 3], Some(119), Some(&pixels), false, None).is_err());
         assert!(link.sent.borrow().is_empty());
-        board(&link, [7; 3], Some(120), Some(&pixels), false).unwrap();
+        board(&link, [7; 3], Some(120), Some(&pixels), false, None).unwrap();
         let sent = link.sent.borrow();
         assert_eq!(sent[6][5..20], [7; 15]);
         assert_eq!(sent.len(), 13);
@@ -1368,7 +1459,7 @@ mod tests {
     #[test]
     fn board_enters_every_requested_mode_before_transmitting_colors() {
         let link = Mock::new(&board_reports());
-        board(&link, [120, 18, 0], Some(24), None, true).unwrap();
+        board(&link, [120, 18, 0], Some(24), None, true, None).unwrap();
         let sent = link.sent.borrow();
         assert_eq!(sent[12], packet([0xec, 0x52, 0x53, 0, 1]));
         for mode in 0..4 {
@@ -1444,6 +1535,90 @@ mod tests {
     }
 
     #[test]
+    fn ar42_gen1_profile_sends_25_complete_frames_after_a_single_mode_switch() {
+        let link = Mock::new(&ar42_reports());
+        let mut cache = None;
+        let mut scene = Scene {
+            board: Some([10, 20, 220]),
+            board_leds: Some(120),
+            board_gen1: true,
+            profile_epoch: Some(board_profile_epoch()),
+            ..Default::default()
+        };
+        assert!(board_frame(&mut cache, &link, c"board", &scene, true, false).unwrap());
+        let sent = link.sent.borrow();
+        assert_eq!(sent.iter().filter(|r| r[1] == 0x52).count(), 1);
+        assert!(!sent.iter().any(|r| r[1] == 0x3f));
+        let frames = &sent[sent.iter().position(|r| r[1] == 0x40).unwrap()..];
+        assert_eq!(frames.len(), 25 * 7);
+        assert_eq!(link.waits.borrow().len(), 24);
+        for (i, &wait) in link.waits.borrow().iter().enumerate() {
+            assert_eq!(wait, (Duration::from_millis(65), i % 4 == 3));
+        }
+        for frame in frames.as_chunks::<7>().0 {
+            assert_eq!(frame[0][..5], [0xec, 0x40, 0x84, 0, 5]);
+            for (i, report) in frame[1..].iter().enumerate() {
+                let channel = if i == 5 { 0x80 } else { 0 };
+                assert_eq!(report[..5], [0xec, 0x40, channel, i as u8 * 20, 20]);
+                assert!(
+                    report[5..]
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .all(|c| *c == [10, 20, 220])
+                );
+            }
+        }
+        let n = sent.len();
+        drop(sent);
+        scene.profile_epoch = None;
+        scene.board = Some([70, 32, 90]);
+        assert!(!board_frame(&mut cache, &link, c"board", &scene, true, false).unwrap());
+        assert_eq!(link.sent.borrow().len(), n + 7);
+    }
+
+    #[test]
+    fn interrupted_profile_stops_before_the_next_frame() {
+        let link = Mock::new(&[]);
+        let scene = Scene {
+            board: Some([12, 34, 56]),
+            board_leds: Some(120),
+            board_gen1: true,
+            profile_epoch: Some(board_profile_epoch().wrapping_add(1)),
+            ..Default::default()
+        };
+        assert!(board_frame(&mut None, &link, c"board", &scene, true, false).is_err());
+        assert!(link.sent.borrow().is_empty());
+        let link = Mock {
+            interrupt_at: Some(3),
+            ..Default::default()
+        };
+        let scene = Scene {
+            profile_epoch: Some(board_profile_epoch()),
+            ..scene
+        };
+        assert!(finish_profile(&link, &scene, 5).is_err());
+        assert_eq!(link.sent.borrow().len(), 2 * 7);
+    }
+
+    #[test]
+    fn other_gen1_boards_keep_the_normal_settle_step() {
+        let link = Mock::new(&board_reports());
+        let scene = Scene {
+            board: Some([20, 60, 120]),
+            board_leds: Some(60),
+            board_gen1: true,
+            profile_epoch: Some(board_profile_epoch()),
+            ..Default::default()
+        };
+        assert!(!board_frame(&mut None, &link, c"board", &scene, true, false).unwrap());
+        assert_eq!(
+            link.sent.borrow().iter().filter(|p| p[1] == 0x40).count(),
+            4
+        );
+    }
+
+    #[test]
     fn restored_board_restarts_gen1_even_on_the_same_hid_path() {
         let mut scene = Scene {
             board: Some([1, 2, 3]),
@@ -1476,7 +1651,7 @@ mod tests {
             ([8, 40, 255], Some(120), true),
         ] {
             let link = Mock::new(&ar42_reports());
-            board(&link, color, count, None, count.is_some()).unwrap();
+            board(&link, color, count, None, count.is_some(), None).unwrap();
             let sent = link.sent.borrow();
             assert_eq!(
                 sent.iter().filter(|r| r[1] == 0x38).count(),
@@ -1533,7 +1708,7 @@ mod tests {
         let invalid = json!({"colors":{"board":"#010203"},"boardGen1":true,"confirm":true});
         assert!(Scene::parse(&invalid).is_err());
         let link = Mock::new(&board_reports());
-        assert!(board(&link, [1; 3], Some(81), None, true).is_err());
+        assert!(board(&link, [1; 3], Some(81), None, true, None).is_err());
         assert!(
             link.sent
                 .borrow()
@@ -1543,7 +1718,7 @@ mod tests {
         let mut invalid_reports = board_reports();
         invalid_reports[5][3] = 0x21;
         let link = Mock::new(&invalid_reports);
-        assert!(board(&link, [1; 3], Some(8), None, true).is_err());
+        assert!(board(&link, [1; 3], Some(8), None, true, None).is_err());
         assert!(
             link.sent
                 .borrow()
@@ -1551,7 +1726,7 @@ mod tests {
                 .all(|p| matches!(p[1], 0x82 | 0xb0 | 0x31 | 0xb1))
         );
         let link = Mock::new(&board_reports());
-        board(&link, [1; 3], None, None, false).unwrap();
+        board(&link, [1; 3], None, None, false, None).unwrap();
         let sent = link.sent.borrow();
         assert!(
             sent.iter()

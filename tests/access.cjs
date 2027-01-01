@@ -284,6 +284,72 @@ const mockAsusSent = `
     return response;
   };
 `;
+test("un profil Gen1 stabilise la tour seule, même si une autre zone est sélectionnée", async () => {
+  const {run,writes,idle,commands} = fixture();
+  run(mockAsusSent);
+  run(`
+    const send = call;
+    call = async (action, args) => {
+      const answer = await send(action, args);
+      for (const r of answer.results || []) if (r.zone === "board" && args.boardProfile)
+        r.profileRepeated = true;
+      return answer;
+    };
+    selection = ["logo"];
+    S.profiles.push({name:"Océan",scene:model("#0A14DC")});
+    choose("Océan");
+  `);
+  assert.equal(writes.length,0);
+  run('choose("Océan",true)');
+  await idle();
+  const board = writes.filter(w => w.colors.board);
+  assert.equal(board.length,1);
+  assert.deepEqual(board[0].colors,{board:"#0A14DC"});
+  assert.equal(board[0].boardLeds,120);
+  assert.equal(board[0].boardGen1,true);
+  assert.equal(board[0].boardProfile,true);
+  assert.equal(writes.filter(w => !w.colors.board).length,3);
+  assert.ok(writes.filter(w => !w.colors.board).every(w => !w.boardProfile));
+  assert.deepEqual(commands,[]);
+});
+test("un profil en vol cède la tour au dernier geste et respecte le cadenas", async () => {
+  for (const lock of [true,false]) {
+    const {run,writes,idle,commands} = fixture();
+    run(mockAsusSent);
+    run(`
+      zones = ["board"];
+      const send = call;
+      let release;
+      const pending = new Promise(resolve => { release = resolve; });
+      call = async (action, args) => {
+        const answer = await send(action, args);
+        if (args.boardProfile) await pending;
+        return answer;
+      };
+      choose("Bureau",true);
+    `);
+    if (lock) await run('action("lockZone:board")');
+    else run('setColor("#00AABB")');
+    assert.deepEqual(commands,["rgb.cancelProfile"]);
+    run("release()");
+    await idle();
+    assert.deepEqual(writes.map(w => w.colors.board),lock ? ["#FFEDD6"] : ["#FFEDD6","#00AABB","#00AABB"]);
+    assert.ok(writes.slice(1).every(w => !w.boardProfile));
+    assert.equal(run("last[0]?.color"),lock ? undefined : "#00AABB");
+  }
+});
+test("un profil conserve le renvoi simple hors AR42 et exclut le mode statique", async () => {
+  const {run,writes,idle} = fixture();
+  run(mockAsusSent);
+  run('zones=["board"]; choose("Violet",true)');
+  await idle();
+  assert.deepEqual(writes.map(w => w.settled),[false,true]);
+  run('S.outputMethod="static"; choose("Nuit",true)');
+  await idle();
+  assert.equal(writes.length,3);
+  assert.equal(writes[2].boardStatic,true);
+  assert.ok(!writes[2].boardProfile);
+});
 function recoveryFixture(access="relay") {
   const f=fixture({"#dialog":{},"#modalError":{}});
   const {run}=f;

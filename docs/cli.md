@@ -34,6 +34,7 @@ Le RustPilot local possède son propre adaptateur `chroma`. Commencer par `rustp
 - `sensors` lit les rapports spontanés du Kraken X2. `kraken_shared` indique l’ouverture partagée en lecture seule et `kraken_cam_active` la présence du client CAM ou de son auxiliaire, indépendamment de `cam_service_active`. `kraken_online` confirme la mesure, `kraken_auto` indique le mode automatique et `kraken_watching` le suivi de session demandé manuellement. Les mesures sont `liquid_temp`, `pump_rpm`, `fan_rpm` et `firmware`. La lecture ne commande aucun moteur et ne requiert pas CAMService. En cas d’échec, consulter `reasons.liquid_temp`.
 - `razer.check` peut maintenant lire les périphériques quand RustSynapse est ouvert et inactif. Dans ce cas, Chroma vérifie l’état déclaré via RustPilot. Le statut est vérifié de nouveau avant de fixer la couleur. Aucun profil ou réglage RustSynapse n’est écrit.
 - Pour la B550-F AR42 identifiée, la réactivation de la sortie est intégrée aux envois de couleur sur le ruban. Aucun changement de contrat pour `rgb.apply`. Voir le [guide des LED](materiel-rgb.md#relais-personnel-asus).
+- Depuis la version 1.1.1, sur cette carte en Gen1, la CLI `rgb.apply` renvoie la même trame complète 24 fois après le premier envoi, avec une pause de 65 ms entre deux trames. `profileRepeated: true` indique que la série s’est terminée. La couleur physique reste à confirmer. Le test temporisé `rgb.test` conserve sa séquence d’origine.
 
 ## Version 0.3.0
 

@@ -302,6 +302,7 @@ function normalizeScene(incoming) {
 function choose(name, live = false) {
   const p = profileNamed(name);
   if (!p) return;
+  cancelBoardProfile();
   remember(live ? zones.filter(allow) : []);
   S.scene = normalizeScene(p.scene);
   S.active = p.name;
@@ -309,7 +310,7 @@ function choose(name, live = false) {
   stopStream();
   stopAmbient();
   render();
-  if (live) liveScene(undo.at(-1).keys);
+  if (live) queueLive(current(undo.at(-1).keys), false, true);
 }
 function setColor(c) {
   if (!valid(c)) return;
@@ -547,7 +548,19 @@ async function acquireTower(silent = false, forColor = false) {
 function liveScene(keys = picked()) {
   queueLive(current(keys));
 }
-function queueLive(colors, quick = false) {
+function cancelBoardProfile() {
+  const out = outputs.get("board");
+  if (out?.pending.get("board")?.options.boardProfile) out.pending.delete("board");
+  if (out?.final.get("board")?.options.boardProfile) {
+    clearTimeout(out.timer);
+    out.timer = null;
+    out.final.delete("board");
+  }
+  if (!out?.profile || out.profile.cancelled) return;
+  out.profile.cancelled = true;
+  command("rgb.cancelProfile");
+}
+function queueLive(colors, quick = false, profile = false) {
   if (!ready || closing || window.chromaSmoke) return;
   // The working scene is local in either mode. A preview must not depend
   // on authorising physical output to survive a restart.
@@ -564,6 +577,7 @@ function queueLive(colors, quick = false) {
   liveKeys = keys;
   const changed = new Set();
   for (const k of keys) {
+    if (k === "board") cancelBoardProfile();
     const viaSdk = aura.active && (k === "monitor" || k === "board");
     const id = viaSdk ? "aura" : ["ring","logo"].includes(k) ? "kraken" :
       ["mouse","keyboard","dock"].includes(k) ? "razer" : k;
@@ -573,6 +587,7 @@ function queueLive(colors, quick = false) {
     const pixels = !quick && !muted && (sc.modes[k] || sc.mode) !== "off" && sc.pixels[k]
       ? sc.pixels[k].map(c => hex(rgb(c).map(n => n * scale))) : null;
     const options = directOptions(k === "board", pixels && S.outputMethod === "static" ? "auto" : S.outputMethod);
+    if (profile && id === "board" && options.boardGen1) options.boardProfile = true;
     const entry = {color:colors[k], pixels, options, generation:zoneGeneration.get(k)};
     out.pending.set(k, entry);
     if (k === "board" && outputs.has("board")) {
@@ -628,6 +643,7 @@ async function drainOutput(out, settled = false) {
       }
       const start = performance.now();
       let results;
+      if (options.boardProfile) out.profile = batch[0][1];
       try {
         // Après un refus, bloquer seulement une nouvelle élévation. La carte
         // peut avoir été libérée entre deux choix de couleur.
@@ -639,7 +655,7 @@ async function drainOutput(out, settled = false) {
           ? await call("aura.apply", {colors, confirm:true})
           : await call("rgb.live", {colors, pixels, confirm:true, settled, ...options});
         results = zoneResults(colors, reply?.results);
-        results = results.filter((_, i) => batch[i][1].generation === zoneGeneration.get(batch[i][0]));
+        results = results.filter((_, i) => !batch[i][1].cancelled && batch[i][1].generation === zoneGeneration.get(batch[i][0]));
         if (out.id === "board" && results.some(r => r.zone === "board" && r.status === "exclusiveRequired")) {
           towerSent = false;
           const entry = batch[0][1];
@@ -667,6 +683,7 @@ async function drainOutput(out, settled = false) {
             await new Promise(resolve => setTimeout(resolve, 350));
             if (towerAccess !== "recover" || !canAcquireTower()) throw error;
           }
+          if (entry.cancelled) continue;
           const latest = out.pending.get("board") || entry;
           if (recovery && towerAccess === "active") latest.recovered = true;
           out.pending.set("board", latest);
@@ -676,8 +693,10 @@ async function drainOutput(out, settled = false) {
           continue;
         }
       } catch (error) {
-        results = batch.filter(([k, entry]) => entry.generation === zoneGeneration.get(k))
+        results = batch.filter(([k, entry]) => !entry.cancelled && entry.generation === zoneGeneration.get(k))
           .map(([zone]) => ({zone, color:colors[zone], status:"error", ok:false, message:error.message}));
+      } finally {
+        out.profile = null;
       }
       for (const result of results) {
         if (result.zone === "board" && result.ok) {
@@ -692,7 +711,7 @@ async function drainOutput(out, settled = false) {
         // Après la commutation Gen1, réaffirmer une seule fois la dernière
         // trame sur le canal ARGB, sans relancer la commutation de la prise.
         if (out.id === "board" && result.zone === "board" && result.ok && result.status === "sent" &&
-            options.boardGen1 && !settled && !out.pending.size && !aura.active) {
+            options.boardGen1 && !result.profileRepeated && !settled && !out.pending.size && !aura.active) {
           out.final.set("board", batch[0][1]);
         }
         if (result.verified && out.id === "razer") {
@@ -2160,7 +2179,10 @@ async function refresh(checked) {
       out.final.delete(k);
     }
     if (stream?.keys?.includes(k)) stopStream();
-    if (k === "board") towerSent = false;
+    if (k === "board") {
+      cancelBoardProfile();
+      towerSent = false;
+    }
     if (k === "monitor") monitorLeds = 0;
     if (["mouse","keyboard","dock"].includes(k)) {
       ++razerRead;
@@ -2252,6 +2274,7 @@ async function action(key) {
       if (id === "lockZone" && !zones.includes(v)) return;
       const affected = id === "lockZone" ? [v] : selection;
       const lock = affected.some(allow);
+      if (lock && affected.includes("board")) cancelBoardProfile();
       sc.locked = lock
         ? [...new Set([...sc.locked, ...affected])]
         : sc.locked.filter((k) => !affected.includes(k));
@@ -2850,6 +2873,7 @@ function lightsToolbar(){
 const pauseNote = "Chroma peut suspendre le service d’éclairage ASUS. La ventilation reste active.";
 function leaseDialog(){
   dialog("Relancer le service ASUS ?", "<p>Les effets de LightingService pourront remplacer les couleurs envoyées par Chroma.</p>", "Rendre à ASUS",async()=>{
+    if (busy || liveBusy() || settling()) throw Error("Attends la fin des envois lumineux.");
     $("#modalError").textContent="Vérification du service en cours…";
     stopStream();
     towerAccess = "paused";
@@ -3067,6 +3091,7 @@ function updateAsusPanel(next) {
   directSession = next;
   if (previous.phase === next.phase && previous.access === next.access && !!previous.active === !!next.active) return;
   if (previous.active && !next.active && !closing) {
+    cancelBoardProfile();
     towerSent = false;
     if (towerAccess === "paused") return;
     towerAccess = "recover";

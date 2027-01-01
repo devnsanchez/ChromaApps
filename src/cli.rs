@@ -39,6 +39,9 @@ fn dispatch(action: &str, mut req: Value) -> Result<Value> {
         bail!("Action ou objet JSON incorrect. Utilise chroma-cli list.")
     }
     req["action"] = json!(action);
+    if action == "rgb.apply" && req["boardGen1"] == true {
+        req["boardProfileEpoch"] = json!(chroma::lighting::board_profile_epoch());
+    }
     if action == "cooling.diagnose" {
         return chroma::cooling::diagnose(&req);
     }

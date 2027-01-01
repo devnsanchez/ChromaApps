@@ -25,6 +25,10 @@ Sur une carte mère compatible, ouvre **Suivi** pour lire la température CPU. P
 >
 > Les [essais sur Windows Server 2025 x64](https://github.com/devnsanchez/RustCore-Chroma/actions/runs/52739320367) ont validé l’installation neuve et la mise à niveau depuis la 0.3.20 avec données fictives. Utilisez le simulateur. La reprise après une déconnexion USB reste à tester sur banc. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
+## Éclairage des ventilateurs en version 1.1.1
+
+Sur la B550-F AR42 en mode **Compatibilité ARGB Gen1**, les ventilateurs pouvaient revenir à l’arc-en-ciel juste après le choix d’un profil. Le menu des profils et le bouton **Activer** envoient désormais une courte série de couleurs identiques. Une nouvelle couleur ou le verrouillage de la tour interrompt la série. La vitesse des ventilateurs et de la pompe reste inchangée.
+
 ## Nouveautés de la version 1.1.0
 
 Dans **Mon installation**, le dessin de la tour reflète les couleurs de la scène. Si la disposition initiale ne comprend pas d’écran, les repères indiquent la couleur de base de chaque zone de la tour. Sélectionne un repère pour régler cette zone. Si tu déplaces un appareil, les repères fixes s’effacent pour laisser place à ta disposition.
@@ -75,7 +79,7 @@ Chroma envoie la première couleur immédiatement et garde la plus récente pend
 - **Kraken** reçoit les couleurs du logo et de l’anneau en une seule écriture exclusive. CAMService seul peut rester actif. Un gestionnaire concurrent ou un périphérique occupé peut refuser l’envoi. Aucune commande moteur.
 - **Allumer la tour**, **Kraken** et **Couleur commune** mémorisent la couleur choisie dans l’éditeur. Les profils nommés restent inchangés. **Couleur commune** inclut les périphériques Razer disponibles et déverrouillés. L’ouverture du sélecteur seule ne change rien.
 
-Sur la tour en Gen1, Chroma renvoie la dernière couleur au ruban 300 ms après la fin du geste, sans reconfigurer la génération de la prise. La carte confirme la transmission USB. Seule l’observation des ventilateurs permet de confirmer leur éclairage.
+Lors d’un réglage manuel en Gen1, Chroma renvoie la dernière couleur au ruban 300 ms après la fin du geste. Sur la B550-F AR42 reconnue, l’activation d’un profil utilise à la place une première trame puis 24 rappels espacés de 65 ms, sans nouvelle bascule de la prise. La carte confirme la transmission USB. Seule l’observation des ventilateurs permet de confirmer leur éclairage.
 
 ### Accès à la tour pour la session
 

@@ -274,6 +274,10 @@ fn run() -> Result<()> {
             };
             let Some(id) = msg["n"].as_u64() else { return };
             let a = msg["action"].as_str().unwrap_or_default();
+            if a == "rgb.cancelProfile" {
+                chroma::lighting::cancel_board_profile();
+                return;
+            }
             if a == "frameTheme" {
                 if let Some(light) = msg["light"].as_bool() {
                     let _ = proxy.send_event(Msg::FrameTheme { light });
@@ -299,6 +303,10 @@ fn run() -> Result<()> {
                     let _ = proxy.send_event(Msg::Js(ipc_reply(id, result)));
                     return;
                 }
+            }
+            // Capture before spawning so a newer colour can cancel even a queued request.
+            if msg["action"] == "rgb.live" && msg["boardProfile"] == true {
+                msg["boardProfileEpoch"] = json!(chroma::lighting::board_profile_epoch());
             }
             let p = proxy.clone();
             let root = dir.clone();
