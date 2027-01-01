@@ -939,7 +939,7 @@ fn check_profile(epoch: Option<u64>) -> Result<()> {
 fn finish_profile(link: &impl Link, scene: &Scene, fixed: u8) -> Result<()> {
     let color = scene.board.context("Couleur carte manquante.")?;
     for frame in 1..=24 {
-        link.wait_for_board(Duration::from_millis(65), frame % 4 == 0)?;
+        link.wait_for_board(refresh::INTERVAL, frame % 4 == 0)?;
         check_profile(scene.profile_epoch)?;
         send_board(
             link,
@@ -1610,7 +1610,7 @@ mod tests {
     }
 
     #[test]
-    fn ar42_keeps_only_the_confirmed_strip_for_five_minutes_then_stops_on_conflict() {
+    fn ar42_repeats_the_complete_frame_for_five_minutes_then_stops_on_conflict() {
         let epoch = board_profile_epoch();
         let scene = Scene {
             board: Some([6, 0, 255]),
@@ -1624,30 +1624,23 @@ mod tests {
         let link = Mock::new(&ar42_reports());
         let repeated = board_frame(&mut cache, &link, c"board", &scene, true, false).unwrap();
         let frame = refresh::Frame::prepare(&scene, cache.as_ref(), repeated, false).unwrap();
+        let initial = link.sent.into_inner();
+        let last = &initial[initial.len() - 7..];
+        assert!(last.iter().all(|report| report[1] == 0x40));
+        const CONFLICT: usize = 4620;
         let link = Mock {
-            interrupt_at: Some(301),
+            interrupt_at: Some(CONFLICT),
             ..Default::default()
         };
         assert!(frame.run(&link, || Ok(())).is_err());
-        assert_eq!(
-            *link.waits.borrow(),
-            vec![(Duration::from_secs(1), true); 301]
-        );
+        assert_eq!(link.waits.borrow().len(), CONFLICT);
+        for (i, &wait) in link.waits.borrow().iter().enumerate() {
+            assert_eq!(wait, (Duration::from_millis(65), i % 4 == 3));
+        }
         let sent = link.sent.borrow();
-        assert_eq!(sent.len(), 300 * 7);
+        assert_eq!(sent.len(), (CONFLICT - 1) * 7);
         for frame in sent.as_chunks::<7>().0 {
-            assert_eq!(frame[0], packet([0xec, 0x35, 5, 0, 0, 0xff]));
-            for (i, report) in frame[1..].iter().enumerate() {
-                let channel = if i == 5 { 0x80 } else { 0 };
-                assert_eq!(report[..5], [0xec, 0x40, channel, i as u8 * 20, 20]);
-                assert!(
-                    report[5..]
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .all(|c| *c == [6, 0, 255])
-                );
-            }
+            assert_eq!(frame, last);
         }
     }
 
@@ -1684,6 +1677,10 @@ mod tests {
         };
         assert!(frame.run(&link, || Ok(())).is_err());
         assert_eq!(link.sent.borrow().len(), 2);
+        assert_eq!(
+            link.sent.borrow()[0][..8],
+            [0xec, 0x40, 0x84, 0, 5, 1, 2, 3]
+        );
         assert_eq!(
             link.sent.borrow()[1][..11],
             [0xec, 0x40, 0x80, 0, 2, 3, 5, 7, 11, 13, 17]

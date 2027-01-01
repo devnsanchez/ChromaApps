@@ -1,10 +1,10 @@
 //! Maintien du dernier envoi Gen1 pendant la session de l'éditeur.
-use super::{BoardBurst, Color, Link, Scene, board_profile_epoch, device_lock, direct, packet};
+use super::{BoardBurst, Color, Link, Scene, board_profile_epoch, device_lock, send_board};
 use anyhow::{Context, Result};
 use hidapi::HidDevice;
 use std::{sync::Mutex, thread, time::Duration};
 
-const INTERVAL: Duration = Duration::from_secs(1);
+pub(super) const INTERVAL: Duration = Duration::from_millis(65);
 static ERROR: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
 pub(crate) fn take_error() -> Option<(u64, String)> {
@@ -17,7 +17,7 @@ pub(crate) fn take_error() -> Option<(u64, String)> {
 
 pub(super) struct Frame {
     epoch: u64,
-    mode: u8,
+    fixed: u8,
     leds: u8,
     color: Color,
     pixels: Option<Vec<Color>>,
@@ -43,7 +43,7 @@ impl Frame {
         }
         Some(Self {
             epoch,
-            mode: burst.strip_mode,
+            fixed: burst.fixed,
             leds: burst.leds?,
             color: scene.board?,
             pixels: scene.pixels.strip.clone(),
@@ -73,8 +73,11 @@ impl Frame {
     }
 
     pub(super) fn run<G>(&self, link: &impl Link, lock: impl Fn() -> Result<G>) -> Result<()> {
+        let mut frame = 0u8;
         while self.epoch == board_profile_epoch() {
-            link.wait_for_board(INTERVAL, true)?;
+            // Même cadence et contrôle des conflits que la série initiale.
+            frame = (frame + 1) % 4;
+            link.wait_for_board(INTERVAL, frame == 0)?;
             if self.epoch != board_profile_epoch() {
                 break;
             }
@@ -82,10 +85,15 @@ impl Frame {
             if self.epoch != board_profile_epoch() {
                 break;
             }
-            // Comme à la fin d'un geste, confirmer le mode direct du seul
-            // ruban. Ne jamais refaire SetGen1 ni écrire en mémoire permanente.
-            link.send(&packet([0xec, 0x35, self.mode, 0, 0, 0xff]))?;
-            direct(link, 0, self.leds, self.color, self.pixels.as_deref())?;
+            // La trame complète maintient la synchronisation de la tour sans
+            // reprogrammer le mode du ruban entre deux envois.
+            send_board(
+                link,
+                self.color,
+                self.fixed,
+                Some(self.leds),
+                self.pixels.as_deref(),
+            )?;
         }
         Ok(())
     }
