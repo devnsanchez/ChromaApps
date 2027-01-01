@@ -25,9 +25,11 @@ Sur une carte mère compatible, ouvre **Suivi** pour lire la température CPU. P
 >
 > Les [essais sur Windows Server 2025 x64](https://github.com/devnsanchez/RustCore-Chroma/actions/runs/52739320367) ont validé l’installation neuve et la mise à niveau depuis la 0.3.20 avec données fictives. Utilisez le simulateur. La reprise après une déconnexion USB reste à tester sur banc. [Sécurité](SECURITY.md) · [Données personnelles](PRIVACY.md)
 
-## Éclairage des ventilateurs en version 1.1.1
+## Éclairage des ventilateurs en version 1.1.2
 
-Sur la B550-F AR42 en mode **Compatibilité ARGB Gen1**, les ventilateurs pouvaient revenir à l’arc-en-ciel juste après le choix d’un profil. Le menu des profils et le bouton **Activer** envoient désormais une courte série de couleurs identiques. Une nouvelle couleur ou le verrouillage de la tour interrompt la série. La vitesse des ventilateurs et de la pompe reste inchangée.
+Sur la B550-F AR42 en mode **Compatibilité ARGB Gen1**, les ventilateurs pouvaient revenir à l’arc-en-ciel quelques secondes ou minutes après le choix d’une couleur. Active ton profil ou règle la couleur de la **Tour**. Chroma renvoie ensuite la couleur du ruban toutes les secondes tant que la session reste ouverte, y compris dans la zone de notification. La vitesse des ventilateurs et de la pompe reste inchangée.
+
+Verrouiller la tour, rendre le contrôle à ASUS ou quitter Chroma arrête le maintien. En cas de conflit ou de déconnexion USB, consulte **Détail des envois** puis réactive ton profil une fois la carte disponible. Chroma n’envoie rien au démarrage.
 
 ## Nouveautés de la version 1.1.0
 
@@ -80,6 +82,8 @@ Chroma envoie la première couleur immédiatement et garde la plus récente pend
 - **Allumer la tour**, **Kraken** et **Couleur commune** mémorisent la couleur choisie dans l’éditeur. Les profils nommés restent inchangés. **Couleur commune** inclut les périphériques Razer disponibles et déverrouillés. L’ouverture du sélecteur seule ne change rien.
 
 Lors d’un réglage manuel en Gen1, Chroma renvoie la dernière couleur au ruban 300 ms après la fin du geste. Sur la B550-F AR42 reconnue, l’activation d’un profil utilise à la place une première trame puis 24 rappels espacés de 65 ms, sans nouvelle bascule de la prise. La carte confirme la transmission USB. Seule l’observation des ventilateurs permet de confirmer leur éclairage.
+
+Après cet envoi initial, le maintien utilise la même connexion USB et les dernières couleurs transmises, y compris les réglages LED par LED. Il concerne uniquement le ruban allumé. Le mode **Fixe embarqué**, l’aperçu, les tests temporisés et les envois ponctuels en ligne de commande ne démarrent aucun rappel. L’option **Garder la couleur de la tour en quittant** concerne la reprise du service ASUS. Elle ne prolonge pas les rappels après avoir quitté Chroma.
 
 ### Accès à la tour pour la session
 

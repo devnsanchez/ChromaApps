@@ -22,7 +22,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess -or
 }
 
 $name = 'RustCore Chroma'
-$version = '1.1.1'
+$version = '1.1.2'
 $bundle = Join-Path $env:RUNNER_TEMP "RustPilot-chroma-$version-windows-x64-setup.exe"
 $oldName = 'RustPilot-chroma-1.0.0-windows-x64.msi'
 $old = Join-Path $env:RUNNER_TEMP $oldName
@@ -152,7 +152,7 @@ try {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($bundle)
     if ($info.ProductName -cne $name -or $info.CompanyName -cne 'RustCore' -or
         $info.ProductVersion -cne $version -or (Get-AuthenticodeSignature -LiteralPath $bundle).Status -ne 'NotSigned') {
-        throw 'Ce banc exige le candidat non signé de Chroma 1.1.1.'
+        throw 'Ce banc exige le candidat non signé de Chroma 1.1.2.'
     }
     $query = "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName='RustCoreChroma.exe' OR ProcessName='chroma-cli.exe' OR ProcessName='ChromaSensors.exe' OR ProcessName='ChromaAura.exe'"
     $null = Register-CimIndicationEvent -SourceIdentifier $watch -Query $query
@@ -172,15 +172,15 @@ try {
         }
     }
     if ($env:MODE -ceq 'upgrade-bundle') {
-        $tag = 'windows-e9082eff47b88bedd2907881617500a4a65c8e96'
-        $oldName = 'RustPilot-chroma-1.1.0-windows-x64-setup.exe'
+        $tag = 'windows-0de9ba81929d92bee24c0de22830915ab78fc623'
+        $oldName = 'RustPilot-chroma-1.1.1-windows-x64-setup.exe'
         $old = Join-Path $env:RUNNER_TEMP $oldName
         if (Test-Path -LiteralPath $old) { throw 'Destination EXE occupée.' }
         Invoke-WebRequest "https://github.com/devnsanchez/RustCore-Chroma/releases/download/$tag/$oldName" -OutFile $old -MaximumRetryCount 2
-        $previous = Open-PinnedFile $old 'ad731ce9a0ef5e696e661fa54b6c1dac4819e72770d996a965b08a2bac7f95e2'
+        $previous = Open-PinnedFile $old '35330dc4d54be29bee0a60beb54cd83c18e7280af9d46143afbaeb871036ef15'
         $setup = Start-Process -FilePath $old -ArgumentList '/quiet','/norestart' -WindowStyle Hidden -Wait -PassThru
-        if ($setup.ExitCode -ne 0) { throw "Installation EXE 1.1.0 impossible ($($setup.ExitCode))." }
-        Assert-Installed '1.1.0'
+        if ($setup.ExitCode -ne 0) { throw "Installation EXE 1.1.1 impossible ($($setup.ExitCode))." }
+        Assert-Installed '1.1.1'
     }
     if ($env:MODE -cne 'fresh') {
         [void][IO.Directory]::CreateDirectory($data)

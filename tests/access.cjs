@@ -350,6 +350,102 @@ test("un profil conserve le renvoi simple hors AR42 et exclut le mode statique",
   assert.equal(writes[2].boardStatic,true);
   assert.ok(!writes[2].boardProfile);
 });
+function maintainedFixture() {
+  const f = fixture();
+  f.run(mockAsusSent);
+  f.run(`
+    zones = selection = ["board"];
+    notify = paintSetup = drawMeters = updateKrakenPanel = () => {};
+    discoverRazer = async () => {};
+    const usb = call;
+    let generation = 0;
+    call = async (action, args) => {
+      const answer = await usb(action, args);
+      if (action === "rgb.live" && args.boardGen1 && (args.boardProfile || args.settled))
+        Object.assign(answer.results[0], {profileRepeated:!!args.boardProfile,
+          boardMaintained:true, boardRefreshId:++generation});
+      return answer;
+    };
+  `);
+  return f;
+}
+test("le maintien survit à la réduction et au réglage d’une autre zone, puis cède au cadenas", async () => {
+  const {run, writes, commands, idle} = maintainedFixture();
+  run('choose("Bureau", true)');
+  await idle();
+  run('zones.push("ring"); selection=["ring"]; setColor("#123456"); window.visibility(false)');
+  await idle();
+  assert.deepEqual(commands, []);
+  await run('action("lockZone:board")');
+  await run('action("lockZone:board")');
+  await idle();
+  assert.deepEqual(commands, ["rgb.cancelProfile"]);
+  assert.deepEqual(writes.map(r => r.colors), [{board:"#FFEDD6"},{ring:"#123456"}]);
+  run('window.onSample({boardRefreshError:"Trop tard", boardRefreshId:1})');
+  assert.equal(run("last.find(r => r.zone === 'board').ok"), true);
+  assert.equal(run("last.find(r => r.zone === 'board').boardMaintained"), false);
+  assert.equal(run("history.at(-1).boardRefreshId"), undefined);
+});
+test("une confirmation Gen1 en vol ne réarme pas le maintien après une annulation", async () => {
+  const {run, writes, commands, idle} = maintainedFixture();
+  await run(`
+    const sendFrame = call;
+    let release, reached;
+    const reply = new Promise(resolve => { release = resolve; });
+    const sent = new Promise(resolve => { reached = resolve; });
+    call = async (name, args) => {
+      const r = await sendFrame(name, args);
+      if (args.settled) { reached(); await reply; }
+      return r;
+    };
+    setColor("#00AABB");
+    sent;
+  `);
+  run('choose("Nuit"); release()');
+  await idle();
+  run('choose("Violet")');
+  assert.deepEqual(writes.map(r => r.settled), [false, true]);
+  assert.deepEqual(commands, ["rgb.cancelProfile"]);
+  assert.equal(run("last[0].boardMaintained"), undefined);
+});
+test("seule l’erreur du maintien actuel figure dans le détail, sans reprise automatique", async () => {
+  const {run, writes, commands, idle} = maintainedFixture();
+  run('choose("Bureau", true)');
+  await idle();
+  run('setColor("#00AABB")');
+  await idle();
+  run('window.onSample({boardRefreshError:"Ancienne erreur", boardRefreshId:1})');
+  assert.equal(run("last[0].ok"), true);
+  run('window.onSample({boardRefreshError:"USB indisponible", boardRefreshId:2})');
+  run('window.onSample({boardRefreshError:"Doublon", boardRefreshId:2})');
+  assert.equal(run("last[0].ok"), false);
+  assert.equal(run("last[0].verified"), false);
+  assert.equal(run("last[0].color"), "#00AABB");
+  assert.match(run("last[0].message"), /USB indisponible/);
+  assert.deepEqual(commands, ["rgb.cancelProfile"]);
+  assert.deepEqual(writes.map(r => r.colors.board), ["#FFEDD6", "#00AABB", "#00AABB"]);
+});
+test("un changement de longueur ou une fin de session détectée par l’inventaire arrête le maintien", async () => {
+  for (const settings of [true, false]) {
+    const {run, writes, commands, idle, inputs} = maintainedFixture();
+    run('directSession = {active:true}; setColor("#00AABB")');
+    await idle();
+    if (settings) {
+      inputs["#leds"] = {reportValidity:() => true, value:"90"};
+      inputs["#boardMethod"] = {value:"gen1"};
+      await run('action("saveLeds")');
+    } else {
+      await run(`
+        inv.devices = [{id:"board", zones:["board"]}];
+        call = async action => action === "inventory" ? inv :
+          action === "rgb.check" ? status : {active:false};
+        refresh();
+      `);
+    }
+    assert.deepEqual(commands, ["rgb.cancelProfile"]);
+    assert.deepEqual(writes.map(r => r.settled), [false, true]);
+  }
+});
 function recoveryFixture(access="relay") {
   const f=fixture({"#dialog":{},"#modalError":{}});
   const {run}=f;
@@ -757,7 +853,7 @@ test("quitter attend la couleur fixe Razer et la tour puis libère le relais san
     quickFixed({board:"#00FF2C",keyboard:"#00FF2C",mouse:"#00FF2C",dock:"#00FF2C"});
   `);
   await run("window.requestClose()");
-  assert.deepEqual(commands,["keep","quit"]);
+  assert.deepEqual(commands,["rgb.cancelProfile","keep","quit"]);
   assert.equal(saves.at(-1).asusHeld,true);
   for (const k of ["board","keyboard","mouse","dock"]) {
     assert.equal(saves.at(-1).scene.colors[k],"#00FF2C");

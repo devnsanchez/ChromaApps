@@ -35,6 +35,7 @@ Le RustPilot local possède son propre adaptateur `chroma`. Commencer par `rustp
 - `razer.check` peut maintenant lire les périphériques quand RustSynapse est ouvert et inactif. Dans ce cas, Chroma vérifie l’état déclaré via RustPilot. Le statut est vérifié de nouveau avant de fixer la couleur. Aucun profil ou réglage RustSynapse n’est écrit.
 - Pour la B550-F AR42 identifiée, la réactivation de la sortie est intégrée aux envois de couleur sur le ruban. Aucun changement de contrat pour `rgb.apply`. Voir le [guide des LED](materiel-rgb.md#relais-personnel-asus).
 - Depuis la version 1.1.1, sur cette carte en Gen1, la CLI `rgb.apply` renvoie la même trame complète 24 fois après le premier envoi, avec une pause de 65 ms entre deux trames. `profileRepeated: true` indique que la série s’est terminée. La couleur physique reste à confirmer. Le test temporisé `rgb.test` conserve sa séquence d’origine.
+- Depuis la version 1.1.2, l’éditeur peut maintenir la couleur du ruban Gen1 après l’activation d’un profil ou un réglage manuel. Avant un envoi ponctuel sur `board` depuis la CLI ou une autre instance, verrouille la tour dans l’éditeur ouvert. Sinon ses rappels peuvent remplacer la couleur envoyée. La CLI ne démarre aucun maintien.
 
 ## Version 0.3.0
 

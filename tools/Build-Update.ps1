@@ -53,7 +53,7 @@ try {
     & cargo @build --bin RustCoreChroma --bin chroma-cli
     if ($LASTEXITCODE -ne 0) { throw "Échec de compilation de Chroma ($LASTEXITCODE)." }
     if ($env:GITHUB_ACTIONS -eq 'true') {
-        & cargo test --release --locked --target $triple --target-dir $target --lib --bin RustCoreChroma --bin ChromaSensors -- razer:: inventory:: update:: cooling::tests:: cooling::sensors:: lease::setup:: cooling::kraken::onboard::tests:: desktop_access::
+        & cargo test --release --locked --target $triple --target-dir $target --lib --bin RustCoreChroma --bin ChromaSensors -- razer:: inventory:: update:: cooling::tests:: cooling::sensors:: lease::setup:: cooling::kraken::onboard::tests:: desktop_access:: lighting::tests::ar42_ lighting::tests::manual_refresh lighting::tests::interrupted_profile
         if ($LASTEXITCODE -ne 0) { throw "Échec des tests sans matériel ($LASTEXITCODE)." }
     }
     & (Join-Path $root 'scripts\Assert-CleanPayload.ps1') -Dist $bin

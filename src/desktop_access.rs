@@ -63,16 +63,35 @@ impl Permissions {
                     None => bail!("État de l’accès ASUS manquant."),
                 };
                 self.rights.store(next, Ordering::SeqCst);
+                if next & TOWER == 0 {
+                    chroma::lighting::cancel_board_profile();
+                }
                 return Ok(Some(
                     json!({"lights":next & LIGHTS != 0, "tower":next & TOWER != 0}),
                 ));
             }
             "rgb.live" | "rgb.apply" | "rgb.test" | "aura.start" | "aura.apply" => {
                 ensure!(rights & LIGHTS != 0, "Éclairage en aperçu uniquement.");
+                if action == "aura.start" || msg["colors"].get("board").is_some() {
+                    chroma::lighting::cancel_board_profile();
+                }
+                if action == "rgb.live" {
+                    // Capture before spawning. Only the current desktop session can
+                    // arm a refresh, even if a stale IPC message supplies an epoch.
+                    let gen1 = msg["boardGen1"] == true && msg["colors"].get("board").is_some();
+                    let profile = gen1 && msg["boardProfile"] == true;
+                    let refresh =
+                        gen1 && rights & TOWER != 0 && (profile || msg["settled"] == true);
+                    let epoch = chroma::lighting::board_profile_epoch();
+                    msg["boardProfileEpoch"] = json!(profile.then_some(epoch));
+                    msg["boardRefreshEpoch"] = json!(refresh.then_some(epoch));
+                }
             }
             "direct.start" | "direct.keep" => {
                 ensure!(rights & TOWER != 0, "Suspension ASUS non autorisée.");
+                chroma::lighting::cancel_board_profile();
             }
+            "direct.stop" | "direct.resume" => chroma::lighting::cancel_board_profile(),
             "cooling.connect" | "cam_direct.start" => {
                 ensure!(
                     !smoke && rights & LIGHTS != 0,
@@ -98,6 +117,35 @@ impl Permissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_requires_a_completed_gen1_gesture_and_tower_access() {
+        let permissions = Permissions::default();
+        let live = |extra: Value| {
+            let mut msg = json!({"action":"rgb.live", "colors":{"board":"#0600FF"},
+                "boardGen1":true, "confirm":true, "boardRefreshEpoch":42});
+            msg.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            permissions.check(&mut msg, false).unwrap();
+            msg["boardRefreshEpoch"].is_u64()
+        };
+        permissions
+            .open_session(|| Ok(json!({"connected":true,"elevated":true})))
+            .unwrap();
+        assert!(!live(json!({})));
+        assert!(!live(json!({"settled":true, "colors":{"ring":"#0600FF"}})));
+        assert!(!live(json!({"boardProfile":true, "boardGen1":false})));
+        assert!(live(json!({"boardProfile":true})));
+        assert!(live(json!({"settled":true})));
+        permissions
+            .check(
+                &mut json!({"action":"access.tower","enabled":false,"confirm":true}),
+                false,
+            )
+            .unwrap();
+        assert!(!live(json!({"boardProfile":true})));
+        assert!(!live(json!({"settled":true})));
+    }
     #[test]
     fn one_session_grants_lights_and_asus_only_after_the_worker_answers() {
         let p = Permissions::default();

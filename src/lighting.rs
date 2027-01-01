@@ -1,9 +1,11 @@
 //! Sorties HID de couleur fixe ou par LED. L'inventaire ne construit jamais de transport.
 //! Les paquets HID sont réservés aux actions confirmées rgb.live, rgb.apply et rgb.probe.
 mod kraken;
+mod refresh;
 use crate::{OutputGuard, UsbIdentity};
 use anyhow::{Context, Result, bail, ensure};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
+pub(crate) use refresh::take_error as take_board_refresh_error;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -345,6 +347,7 @@ struct Scene {
     board_gen1: bool,
     board_static: bool,
     profile_epoch: Option<u64>,
+    refresh_epoch: Option<u64>,
     pixels: Pixels,
 }
 
@@ -897,8 +900,8 @@ fn send_board(
     Ok(())
 }
 
-// Une initialisation par geste. Le chemin, la carte et les conflits restent
-// contrôlés pour chaque trame. Ne conserver ni poignée USB ni réglage sur disque.
+// Une initialisation par geste. Le cache ne conserve ni poignée USB ni
+// réglage sur disque. Le maintien Gen1 utilise sa propre poignée de session.
 struct BoardBurst {
     lit: bool,
     path: std::ffi::CString,
@@ -916,11 +919,11 @@ struct BoardBurst {
 static PROFILE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 pub fn board_profile_epoch() -> u64 {
-    PROFILE_EPOCH.load(Ordering::Relaxed)
+    PROFILE_EPOCH.load(Ordering::SeqCst)
 }
 
 pub fn cancel_board_profile() {
-    PROFILE_EPOCH.fetch_add(1, Ordering::Relaxed);
+    PROFILE_EPOCH.fetch_add(1, Ordering::SeqCst);
 }
 
 fn check_profile(epoch: Option<u64>) -> Result<()> {
@@ -970,6 +973,9 @@ fn board_frame(
 ) -> Result<bool> {
     let color = scene.board.context("Couleur carte manquante.")?;
     let pixels = scene.pixels.strip.as_deref();
+    let profile = scene.profile_epoch.filter(|_| scene.board_gen1 && !settled);
+    // Un verrouillage peut aussi annuler une confirmation manuelle en attente.
+    check_profile(profile.or(scene.refresh_epoch))?;
     // take invalide la série si un seul envoi échoue.
     let warm = cache.take().filter(|b| {
         live && b.path.as_c_str() == path
@@ -979,8 +985,6 @@ fn board_frame(
             && b.onboard == scene.board_static
             && (b.lit || !wants_light(color, pixels))
     });
-    let profile = scene.profile_epoch.filter(|_| scene.board_gen1 && !settled);
-    check_profile(profile)?;
     let (fixed, strip_mode, ar42) = if settled {
         let b = warm.context("La session USB de la tour a changé. Renvoie la couleur.")?;
         ensure!(b.gen1 && !b.onboard, "Reprise réservée au ruban Gen1.");
@@ -1038,7 +1042,7 @@ fn apply_device(
     monitor_count: &mut Option<u8>,
     live: bool,
     settled: bool,
-) -> Result<bool> {
+) -> Result<BoardOutput> {
     let _guard = device_lock(match target {
         Target::Board => "B550Aura",
         Target::Monitor => "PG32Aura",
@@ -1052,7 +1056,7 @@ fn apply_device(
             info,
             &kraken_report(scene.logo, scene.ring, scene.pixels.ring.as_ref())?,
         )
-        .map(|()| false);
+        .map(|()| BoardOutput::default());
     }
     let dev = info
         .open_device(api)
@@ -1064,10 +1068,29 @@ fn apply_device(
             scene.pixels.monitor.as_deref(),
             monitor_count,
         )
-        .map(|()| false),
-        Target::Board => board_frame(&mut board_burst(), &dev, info.path(), scene, live, settled),
+        .map(|()| BoardOutput::default()),
+        Target::Board => {
+            let mut cache = board_burst();
+            let repeated = board_frame(&mut cache, &dev, info.path(), scene, live, settled)?;
+            let refresh = refresh::Frame::prepare(scene, cache.as_ref(), repeated, settled);
+            drop(cache);
+            let maintained = refresh.is_some();
+            if let Some(frame) = refresh {
+                frame.start(dev)?;
+            }
+            Ok(BoardOutput {
+                repeated,
+                maintained,
+            })
+        }
         Target::Kraken => unreachable!(),
     }
+}
+
+#[derive(Default)]
+struct BoardOutput {
+    repeated: bool,
+    maintained: bool,
 }
 
 fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
@@ -1085,7 +1108,7 @@ fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
             continue;
         }
         let mut monitor_count = None;
-        let mut repeated = false;
+        let mut output = BoardOutput::default();
         let selected = target.find(&api).and_then(|info| {
             guard.check(key, || {
                 UsbIdentity::Hid(
@@ -1108,15 +1131,19 @@ fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
             } else {
                 let live = req["action"] == "rgb.live";
                 match apply_device(target, scene, &api, &mut monitor_count, live, live && req["settled"] == true) {
-                    Ok(true) => {
-                        repeated = true;
+                    Ok(sent) if sent.maintained => {
+                        output = sent;
+                        ("sent", "Couleur envoyée. Maintien du ruban Gen1 actif pendant la session. À confirmer sur les LED.".into())
+                    }
+                    Ok(sent) if sent.repeated => {
+                        output = sent;
                         ("sent", "Couleur envoyée en série sur la tour. À confirmer sur les LED.".into())
                     }
-                    Ok(false) if target == Target::Board && scene.board_static =>
+                    Ok(_) if target == Target::Board && scene.board_static =>
                         ("sent","Couleur fixe embarquée envoyée aux deux zones, sans sauvegarde. À confirmer sur la tour.".into()),
-                    Ok(false) if target == Target::Board && scene.board_leds.is_none() =>
+                    Ok(_) if target == Target::Board && scene.board_leds.is_none() =>
                         ("sent","Envoyée, à confirmer. Zones fixes uniquement. Renseigner le nombre de LED pour la prise ARGB.".into()),
-                    Ok(false) => ("sent","Envoyée, à confirmer sur le périphérique.".into()),
+                    Ok(_) => ("sent","Envoyée, à confirmer sur le périphérique.".into()),
                     Err(e) => ("error", format!("{e} Vérifier l’état du périphérique avant un nouvel essai.")),
                 }
             }
@@ -1137,7 +1164,9 @@ fn apply(req: &Value, scene: &Scene, guard: OutputGuard<'_>) -> Result<Value> {
                     _ => None,
                 };
                 results.push(json!({"zone":zone,"color":color,"ok":ok,"status":status,"message":message,"verified":false,
-                    "ledCount":count,"perLed":req["pixels"].get(zone).is_some(),"profileRepeated":repeated}));
+                    "ledCount":count,"perLed":req["pixels"].get(zone).is_some(),"profileRepeated":output.repeated,
+                    "boardMaintained":output.maintained,
+                    "boardRefreshId":scene.refresh_epoch.filter(|_| output.maintained)}));
             }
         }
     }
@@ -1155,6 +1184,9 @@ pub(super) fn guarded(req: &Value, guard: OutputGuard<'_>) -> Result<Value> {
             let mut scene = Scene::parse(req)?;
             if scene.board_gen1 && matches!(guard, OutputGuard::Normal) {
                 scene.profile_epoch = req["boardProfileEpoch"].as_u64();
+                if req["action"] == "rgb.live" {
+                    scene.refresh_epoch = req["boardRefreshEpoch"].as_u64();
+                }
             }
             apply(req, &scene, guard).inspect_err(|_| {
                 if scene.board.is_some() {
@@ -1575,6 +1607,103 @@ mod tests {
         scene.board = Some([70, 32, 90]);
         assert!(!board_frame(&mut cache, &link, c"board", &scene, true, false).unwrap());
         assert_eq!(link.sent.borrow().len(), n + 7);
+    }
+
+    #[test]
+    fn ar42_keeps_only_the_confirmed_strip_for_five_minutes_then_stops_on_conflict() {
+        let epoch = board_profile_epoch();
+        let scene = Scene {
+            board: Some([6, 0, 255]),
+            board_leds: Some(120),
+            board_gen1: true,
+            profile_epoch: Some(epoch),
+            refresh_epoch: Some(epoch),
+            ..Default::default()
+        };
+        let mut cache = None;
+        let link = Mock::new(&ar42_reports());
+        let repeated = board_frame(&mut cache, &link, c"board", &scene, true, false).unwrap();
+        let frame = refresh::Frame::prepare(&scene, cache.as_ref(), repeated, false).unwrap();
+        let link = Mock {
+            interrupt_at: Some(301),
+            ..Default::default()
+        };
+        assert!(frame.run(&link, || Ok(())).is_err());
+        assert_eq!(
+            *link.waits.borrow(),
+            vec![(Duration::from_secs(1), true); 301]
+        );
+        let sent = link.sent.borrow();
+        assert_eq!(sent.len(), 300 * 7);
+        for frame in sent.as_chunks::<7>().0 {
+            assert_eq!(frame[0], packet([0xec, 0x35, 5, 0, 0, 0xff]));
+            for (i, report) in frame[1..].iter().enumerate() {
+                let channel = if i == 5 { 0x80 } else { 0 };
+                assert_eq!(report[..5], [0xec, 0x40, channel, i as u8 * 20, 20]);
+                assert!(
+                    report[5..]
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .all(|c| *c == [6, 0, 255])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn manual_refresh_preserves_pixels_and_requires_an_authorized_settled_ar42() {
+        let mut scene = Scene {
+            board: Some([1, 2, 3]),
+            board_leds: Some(2),
+            board_gen1: true,
+            pixels: Pixels {
+                strip: Some(vec![[3, 5, 7], [11, 13, 17]]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut cache = None;
+        let link = Mock::new(&ar42_reports());
+        board_frame(&mut cache, &link, c"board", &scene, true, false).unwrap();
+        assert!(refresh::Frame::prepare(&scene, cache.as_ref(), true, false).is_none());
+        scene.refresh_epoch = Some(board_profile_epoch());
+        assert!(refresh::Frame::prepare(&scene, cache.as_ref(), false, false).is_none());
+        board_frame(&mut cache, &link, c"board", &scene, true, true).unwrap();
+        let frame = refresh::Frame::prepare(&scene, cache.as_ref(), false, true).unwrap();
+        let failed = Mock::new(&[]);
+        assert!(
+            frame
+                .run(&failed, || -> Result<()> { bail!("Carte occupée") })
+                .is_err()
+        );
+        assert!(failed.sent.borrow().is_empty());
+        let link = Mock {
+            interrupt_at: Some(2),
+            ..Default::default()
+        };
+        assert!(frame.run(&link, || Ok(())).is_err());
+        assert_eq!(link.sent.borrow().len(), 2);
+        assert_eq!(
+            link.sent.borrow()[1][..11],
+            [0xec, 0x40, 0x80, 0, 2, 3, 5, 7, 11, 13, 17]
+        );
+        assert!(refresh::Frame::prepare(&scene, None, false, true).is_none());
+        let burst = cache.as_mut().unwrap();
+        burst.ar42 = false;
+        assert!(refresh::Frame::prepare(&scene, Some(burst), false, true).is_none());
+        burst.ar42 = true;
+        burst.lit = false;
+        assert!(refresh::Frame::prepare(&scene, Some(burst), false, true).is_none());
+        burst.lit = true;
+        burst.gen1 = false;
+        assert!(refresh::Frame::prepare(&scene, Some(burst), false, true).is_none());
+        burst.gen1 = true;
+        scene.refresh_epoch = Some(board_profile_epoch().wrapping_add(1));
+        assert!(refresh::Frame::prepare(&scene, Some(burst), false, true).is_none());
+        let cancelled = Mock::new(&[]);
+        assert!(board_frame(&mut cache, &cancelled, c"board", &scene, true, true).is_err());
+        assert!(cancelled.sent.borrow().is_empty());
     }
 
     #[test]

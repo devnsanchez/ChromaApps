@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       verified_sha256:
-        description: SHA-256 vérifié du programme d’installation Chroma 1.1.1
+        description: SHA-256 vérifié du programme d’installation Chroma 1.1.2
         required: true
         type: string
 
@@ -55,7 +55,7 @@ jobs:
               $draft[0].target_commitish -cne $head -or $draft[0].assets.Count -ne 1) {
             throw 'Un seul candidat est attendu dans le brouillon de la révision exacte.'
           }
-          $name = 'RustPilot-chroma-1.1.1-windows-x64-setup.exe'
+          $name = 'RustPilot-chroma-1.1.2-windows-x64-setup.exe'
           $asset = $draft[0].assets[0]
           if ($asset.name -cne $name -or $asset.state -cne 'uploaded' -or
               $asset.id -notmatch '\A[1-9][0-9]+\z' -or $asset.size -lt 4096 -or

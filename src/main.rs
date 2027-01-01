@@ -304,10 +304,6 @@ fn run() -> Result<()> {
                     return;
                 }
             }
-            // Capture before spawning so a newer colour can cancel even a queued request.
-            if msg["action"] == "rgb.live" && msg["boardProfile"] == true {
-                msg["boardProfileEpoch"] = json!(chroma::lighting::board_profile_epoch());
-            }
             let p = proxy.clone();
             let root = dir.clone();
             let access = Arc::clone(&access);
@@ -439,6 +435,7 @@ fn run() -> Result<()> {
                     if update.as_ref().is_some_and(|r| r.consume_if_idle())
                         && chroma::cooling::shutdown().is_ok()
                     {
+                        chroma::lighting::cancel_board_profile();
                         chroma::aura::shutdown();
                         *flow = ControlFlow::Exit;
                     }
@@ -463,6 +460,7 @@ fn run() -> Result<()> {
                             let _ = view.evaluate_script(&format!("notify({message})"));
                             return;
                         }
+                        chroma::lighting::cancel_board_profile();
                         chroma::aura::shutdown();
                         *flow = ControlFlow::Exit;
                     } else {

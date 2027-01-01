@@ -503,6 +503,10 @@ pub fn monitored_sample() -> Value {
     if let Ok(status) = lease::run(&json!({"action":"direct.status"})) {
         sample["asus_session"] = status;
     }
+    if let Some((id, error)) = lighting::take_board_refresh_error() {
+        sample["boardRefreshError"] = json!(error);
+        sample["boardRefreshId"] = json!(id);
+    }
     if let Ok(_change) = CAM_TRANSITION.try_lock()
         && let Ok(status) = lease::run(&json!({"action":"cam_direct.status"}))
     {

@@ -550,15 +550,31 @@ function liveScene(keys = picked()) {
 }
 function cancelBoardProfile() {
   const out = outputs.get("board");
-  if (out?.pending.get("board")?.options.boardProfile) out.pending.delete("board");
-  if (out?.final.get("board")?.options.boardProfile) {
-    clearTimeout(out.timer);
-    out.timer = null;
-    out.final.delete("board");
+  if (!out) return;
+  if (out.pending.get("board")?.options.boardGen1) out.pending.delete("board");
+  clearTimeout(out.timer);
+  out.timer = null;
+  out.final.clear();
+  // Le maintien natif survit à la réponse USB. Une confirmation en vol
+  // peut déjà l’avoir démarré, même si sa réponse ne nous est pas parvenue.
+  if (out.maintained || (out.gen1?.canMaintain && !out.gen1.cancelled))
+    command("rgb.cancelProfile");
+  if (out.gen1) out.gen1.cancelled = true;
+  if (out.maintained?.boardMaintained) {
+    out.maintained.boardMaintained = false;
+    out.maintained.message = "Dernière couleur envoyée. Maintien du ruban arrêté.";
   }
-  if (!out?.profile || out.profile.cancelled) return;
-  out.profile.cancelled = true;
-  command("rgb.cancelProfile");
+  out.maintained = null;
+}
+function boardRefreshFailed({boardRefreshError, boardRefreshId}) {
+  const out = outputs.get("board");
+  const receipt = out?.maintained;
+  if (!receipt || (receipt.boardRefreshId != null && boardRefreshId !== receipt.boardRefreshId)) return;
+  out.maintained = null;
+  towerError = boardRefreshError;
+  last = [...last.filter(r => r.zone !== "board"), {...receipt, boardMaintained:false,
+    ok:false, verified:false, status:"error", message:towerError}];
+  previewStatus();
 }
 function queueLive(colors, quick = false, profile = false) {
   if (!ready || closing || window.chromaSmoke) return;
@@ -590,12 +606,6 @@ function queueLive(colors, quick = false, profile = false) {
     if (profile && id === "board" && options.boardGen1) options.boardProfile = true;
     const entry = {color:colors[k], pixels, options, generation:zoneGeneration.get(k)};
     out.pending.set(k, entry);
-    if (k === "board" && outputs.has("board")) {
-      const previous = outputs.get("board");
-      clearTimeout(previous.timer);
-      previous.timer = null;
-      previous.final.clear();
-    }
     if (id === "razer") {
       clearTimeout(out.timer);
       out.timer = null;
@@ -643,7 +653,10 @@ async function drainOutput(out, settled = false) {
       }
       const start = performance.now();
       let results;
-      if (options.boardProfile) out.profile = batch[0][1];
+      if (out.id === "board" && options.boardGen1) {
+        out.gen1 = batch[0][1];
+        out.gen1.canMaintain = options.boardProfile || settled;
+      }
       try {
         // Après un refus, bloquer seulement une nouvelle élévation. La carte
         // peut avoir été libérée entre deux choix de couleur.
@@ -683,7 +696,10 @@ async function drainOutput(out, settled = false) {
             await new Promise(resolve => setTimeout(resolve, 350));
             if (towerAccess !== "recover" || !canAcquireTower()) throw error;
           }
-          if (entry.cancelled) continue;
+          if (entry.cancelled) {
+            settled = false;
+            continue;
+          }
           const latest = out.pending.get("board") || entry;
           if (recovery && towerAccess === "active") latest.recovered = true;
           out.pending.set("board", latest);
@@ -696,22 +712,27 @@ async function drainOutput(out, settled = false) {
         results = batch.filter(([k, entry]) => !entry.cancelled && entry.generation === zoneGeneration.get(k))
           .map(([zone]) => ({zone, color:colors[zone], status:"error", ok:false, message:error.message}));
       } finally {
-        out.profile = null;
+        out.gen1 = null;
       }
       for (const result of results) {
         if (result.zone === "board" && result.ok) {
           towerError = "";
           towerPrepared = false;
         }
-        if (result.zone === "board" && out.id === "board" && directSession.active)
-          towerSent = result.ok && result.status === "sent";
+        if (result.zone === "board" && out.id === "board") {
+          const sent = result.ok && result.status === "sent";
+          if (directSession.active) towerSent = sent;
+          if (sent && options.boardGen1 && result.boardMaintained !== false &&
+              (result.boardMaintained || result.profileRepeated || settled))
+            out.maintained = result;
+        }
         if (result.zone === "monitor" && result.ok && Number.isInteger(result.ledCount) &&
             result.ledCount > 0 && result.ledCount <= 20) monitorLeds = result.ledCount;
         last = [...last.filter(r => r.zone !== result.zone), result];
         // Après la commutation Gen1, réaffirmer une seule fois la dernière
         // trame sur le canal ARGB, sans relancer la commutation de la prise.
         if (out.id === "board" && result.zone === "board" && result.ok && result.status === "sent" &&
-            options.boardGen1 && !result.profileRepeated && !settled && !out.pending.size && !aura.active) {
+            options.boardGen1 && !result.profileRepeated && !result.boardMaintained && !settled && !out.pending.size && !aura.active) {
           out.final.set("board", batch[0][1]);
         }
         if (result.verified && out.id === "razer") {
@@ -1389,6 +1410,7 @@ async function transmit(colors, test = false, restore = {}, dark = muted) {
       throw Error(
         "Le service Aura ne garantit pas la restitution. Quitte sa session avant un test temporisé.",
       );
+    if (Object.hasOwn(colors, "board")) cancelBoardProfile();
     if (Object.keys(via).length) {
       let r = await call("aura.apply", { colors: via, confirm: true });
       checkTargets();
@@ -1406,6 +1428,8 @@ async function transmit(colors, test = false, restore = {}, dark = muted) {
       checkTargets();
       const confirmed = zoneResults(direct, r.results);
       results.push(...confirmed);
+      if (!test && directSession.active && direct.board)
+        towerSent = confirmed.some(r => r.zone === "board" && r.ok && r.status === "sent");
       const count = confirmed.find((r) => r.zone === "monitor" && r.ok)?.ledCount;
       if (Number.isInteger(count) && count > 0 && count <= 20) monitorLeds = count;
       if (test) {
@@ -1575,6 +1599,7 @@ async function rules() {
       if (!ruleOriginal) ruleOriginal = { name: S.active, scene: clone(scene()) };
       choose(match.name);
     } else if (ruleOriginal) {
+      cancelBoardProfile();
       S.active = ruleOriginal.name;
       S.scene = ruleOriginal.scene;
       ruleOriginal = null;
@@ -1890,6 +1915,7 @@ async function finishLighting() {
     if (liveSaveTimer) await save();
     if (pendingSaves) await writes;
     if (busy || osdBusy || rulesBusy) return window.busyQuit();
+    cancelBoardProfile();
     if (directSession.active && towerSent && S.keepLights === true && !aura.active) {
       const state = await call("direct.keep", {confirm:true});
       directSession = state;
@@ -2079,11 +2105,12 @@ window.onSample = (v) => {
   sample = v;
   discoverRazer(v.razer_hid).catch(() => {});
   updateKrakenPanel(v);
+  if (v.boardRefreshError) boardRefreshFailed(v);
   if (v.asus_session) updateAsusPanel(v.asus_session);
   // Only numeric readings (including the timestamp) feed charts and CSV.
   // Keep the full diagnostics and controller profiles on the latest sample only.
   const row = {};
-  for (const key in v) if (Number.isFinite(v[key])) row[key] = v[key];
+  for (const key in v) if (key !== "boardRefreshId" && Number.isFinite(v[key])) row[key] = v[key];
   history.push(row);
   if (history.length > 1200) history.shift();
   drawMeters();
@@ -2196,7 +2223,13 @@ async function refresh(checked) {
   inv = a;
   status = b;
   aura = c;
-  if (towerAccess !== "asking" && directSession === previousSession) directSession = session;
+  if (towerAccess !== "asking" && directSession === previousSession) {
+    if (previousSession.active && !session.active && !closing) {
+      cancelBoardProfile();
+      towerSent = false;
+    }
+    directSession = session;
+  }
   camSession = cam;
   zones = inv.devices.flatMap((d) => d.zones).filter((k) => Object.hasOwn(names, k) && (k !== "monitor" || rearEnabled));
   selection = selection.filter((k) => zones.includes(k));
@@ -2264,6 +2297,7 @@ async function action(key) {
       {
         const previous = undo.pop();
         S.scene = previous.scene;
+        if (!allow("board")) cancelBoardProfile();
         muted = false;
         render();
         liveScene(previous.keys);
@@ -2513,6 +2547,7 @@ async function action(key) {
       return syncTower(v === "custom");
     case "resumeAsus": {
       if (busy || liveBusy() || settling() || closing || directSession.active || aura.active) return;
+      cancelBoardProfile();
       const state = await call("direct.resume", {confirm:true});
       if (!state.ok) throw Error(state.message || "Reprise ASUS non confirmée.");
       towerAccess = "paused";
@@ -2606,6 +2641,7 @@ async function action(key) {
         aura.active ? "Libérer" : "Activer",
         async () => {
           stopStream();
+          cancelBoardProfile();
           aura = await call(aura.active ? "aura.stop" : "aura.start", { confirm: true });
           await refresh();
           render();
@@ -2614,6 +2650,8 @@ async function action(key) {
       break;
     case "saveLeds":
       if (!$("#leds").reportValidity()) return;
+      if ((S.boardLeds || 120) !== (+$("#leds").value || 120) ||
+          (S.outputMethod || "auto") !== $("#boardMethod").value) cancelBoardProfile();
       S.boardLeds = +$("#leds").value || null;
       S.outputMethod=$("#boardMethod").value;
       await save();
@@ -2649,6 +2687,7 @@ async function action(key) {
         "Restaurer",
         async () => {
           let prev = await call("settings.previous");
+          cancelBoardProfile();
           rulePermit = false;
           ruleOriginal = ruleLive = null;
           stopStream();
@@ -2877,6 +2916,7 @@ function leaseDialog(){
     $("#modalError").textContent="Vérification du service en cours…";
     stopStream();
     towerAccess = "paused";
+    cancelBoardProfile();
     const r = await call("direct.stop",{confirm:true});
     await refresh();
     if (!r.ok || r.active) throw Error(r.message || "Le service ASUS n’a pas repris.");
