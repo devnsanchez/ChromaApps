@@ -1,3 +1,6 @@
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use sha2::{Digest, Sha256};
+
 fn embed_ui(out_dir: &std::path::Path) {
     let read = |file: &str| {
         println!("cargo:rerun-if-changed={file}");
@@ -17,6 +20,24 @@ fn embed_ui(out_dir: &std::path::Path) {
         assert!(html.contains(marker), "Repère HTML absent : {marker}");
         html = html.replace(marker, &read(file));
     }
+    // The test template is also rendered directly by Node. The shipped document
+    // must allow only its own scripts, including on Windows CRLF checkouts.
+    let mut policy = String::from("script-src");
+    let scripts = html.split("<script>").skip(1);
+    assert_eq!(scripts.clone().count(), 6, "Scripts Chroma inattendus");
+    for block in scripts {
+        let (script, _) = block.split_once("</script>").expect("Script non fermé");
+        let normalized = script.replace("\r\n", "\n").replace('\r', "\n");
+        let hash = BASE64_STANDARD.encode(Sha256::digest(normalized));
+        policy.push_str(&format!(" 'sha256-{hash}'"));
+    }
+    let marker = "script-src 'unsafe-inline'";
+    assert_eq!(
+        html.matches(marker).count(),
+        1,
+        "Politique de scripts absente"
+    );
+    let html = html.replacen(marker, &policy, 1);
     std::fs::write(out_dir.join("index.html"), html).expect("Intégration de l’interface");
 }
 

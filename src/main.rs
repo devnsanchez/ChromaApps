@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod close_request;
 mod desktop_access;
+mod embedded;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{sync::Arc, thread, time::Duration};
@@ -29,7 +30,41 @@ fn embedded_ui_matches_sources() {
         .replace("/*COOL*/", include_str!("../ui/cooling.js"))
         .replace("/*MONITOR*/", include_str!("../ui/monitor.js"))
         .replace("/*APP*/", include_str!("../ui/app.js"));
-    assert!(HTML == expected, "L’interface intégrée diffère des sources");
+    let (before, after) = expected.split_once("script-src 'unsafe-inline'").unwrap();
+    let actual = HTML
+        .strip_prefix(before)
+        .and_then(|html| html.strip_suffix(after))
+        .expect("L’interface intégrée diffère des sources");
+    assert!(actual.starts_with("script-src 'sha256-"));
+}
+
+#[test]
+fn embedded_ui_only_allows_the_six_bundled_scripts() {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use sha2::{Digest, Sha256};
+
+    let (_, policy) = HTML.split_once("script-src ").unwrap();
+    let mut hashes = policy.split_once(';').unwrap().0.split_ascii_whitespace();
+    assert_eq!(HTML.matches("<script>").count(), 6);
+    for block in HTML.split("<script>").skip(1) {
+        let script = block.split_once("</script>").unwrap().0;
+        let hash = hashes
+            .next()
+            .unwrap()
+            .strip_prefix("'sha256-")
+            .unwrap()
+            .strip_suffix('\'')
+            .unwrap();
+        let normalized = script.replace("\r\n", "\n").replace('\r', "\n");
+        assert_eq!(
+            BASE64_STANDARD.decode(hash).unwrap(),
+            Sha256::digest(normalized).as_slice()
+        );
+    }
+    assert!(hashes.next().is_none());
+    for rule in ["form-action", "frame-src", "connect-src", "script-src-attr"] {
+        assert!(HTML.contains(&format!("{rule} 'none'")));
+    }
 }
 
 // Value's Display writes JSON directly, without rebuilding a tree for the envelope.
@@ -242,6 +277,8 @@ fn run() -> Result<()> {
     // The Windows prompt replaces the in-app prompt, never both. This only
     // inspects the current token and does not change the WebView's privileges.
     let needs_uac = !smoke && unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } == 0;
+    let document = std::rc::Rc::new(embedded::Document::default());
+    let navigation = document.clone();
     let view = WebViewBuilder::new_with_web_context(&mut context)
         .with_html(HTML)
         .with_background_color((17, 20, 25, 255))
@@ -266,9 +303,12 @@ fn run() -> Result<()> {
         } else {
             "window.chromaSmoke=false;"
         })
-        .with_navigation_handler(|s| s == "about:blank" || s.starts_with("data:text/html;"))
+        .with_navigation_handler(move |url| navigation.allow_initial_load(&url))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
+            if !document.allow_ipc(req.uri()) {
+                return;
+            }
             let Ok(mut msg) = serde_json::from_str::<Value>(req.body()) else {
                 return;
             };
